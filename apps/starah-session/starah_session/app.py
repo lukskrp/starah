@@ -7,7 +7,9 @@ Started at every login (a user service after graphical-session.target):
   something its level does not allow on its own.
 
 `starah-session --show` (the menu entry) opens the summary in the running instance;
-`starah-session --compare` shows what each level allows, side by side.
+`starah-session --compare` shows what each level allows, side by side;
+`starah-session --launch [FOLDER]` is **Open With Starah**: pick an installed agent
+and start it in FOLDER (the file manager's right-click menu).
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from .i18n import _  # noqa: E402
 from .model import (  # noqa: E402
     CLASSES,
     LEVELS,
+    MEDIA,
     PACKAGING_CHOICES,
     VERDICT_MARK,
     VERDICT_TEXT,
@@ -36,6 +39,9 @@ from .model import (  # noqa: E402
     Request,
     breakdown_markup,
     edit_rules_command,
+    folder_problem,
+    launch_command,
+    launchable,
     level_title,
     load_packaging,
     load_prefs,
@@ -234,6 +240,21 @@ class LevelsWindow(Gtk.ApplicationWindow):
             row += 1
             grid.attach(home_note, 0, row, 2, 1)
             row += 1
+            # USB sticks and external drives: a separate permission from the home.
+            drives = Gtk.CheckButton(label=_("May use USB sticks and external drives"))
+            drives.set_active(getpass.getuser() in agent.drive_access)
+            drives_note = wrap_label(
+                _("Off: it can't start in a folder on a USB stick or external drive. On: it "
+                  "may work in the drive folder you start it in — only that folder, with its "
+                  "own logins, even if it may use your whole home. Most USB sticks (FAT) "
+                  "and Linux-formatted drives work; a drive formatted as exFAT or NTFS may "
+                  "not, and then the agent won't start there."))
+            drives_note.get_style_context().add_class("dim-label")
+            drives.connect("toggled", self._on_drives_toggled, agent.name)
+            grid.attach(drives, 0, row, 2, 1)
+            row += 1
+            grid.attach(drives_note, 0, row, 2, 1)
+            row += 1
             self.combos[agent.name] = combo
             self.initial[agent.name] = agent.level
 
@@ -314,6 +335,23 @@ class LevelsWindow(Gtk.ApplicationWindow):
                         agent=agent))
 
         self.app.broker.set_home_access(agent, allow, done)
+
+    def _on_drives_toggled(self, check: Gtk.CheckButton, agent: str) -> None:
+        allow = check.get_active()
+
+        def done(err: str | None) -> None:
+            if err:
+                self.message.set_text(_("Not changed: {error}").format(error=err))
+                check.handler_block_by_func(self._on_drives_toggled)
+                check.set_active(not allow)
+                check.handler_unblock_by_func(self._on_drives_toggled)
+            else:
+                self.message.set_text(
+                    (_("{agent} may now use your USB sticks and external drives.") if allow
+                     else _("{agent} no longer uses your USB sticks and external drives."))
+                    .format(agent=agent))
+
+        self.app.broker.set_drive_access(agent, allow, done)
 
     def _on_show_login(self, check: Gtk.CheckButton) -> None:
         prefs = load_prefs()
@@ -407,6 +445,195 @@ class RequestWindow(Gtk.ApplicationWindow):
         self.app.broker.decide(self.req.id, approve, minutes, done)
 
 
+class LaunchWindow(Gtk.ApplicationWindow):
+    """Open With Starah: start an installed agent in a folder, at the level the person
+    chose for it (`starah-session --launch FOLDER`, the file manager's right-click
+    menu)."""
+
+    def __init__(self, app: "StarahApp", folder: str | None):
+        super().__init__(application=app)
+        self.app = app
+        self.folder = folder
+        self.set_title(_("Open With Starah"))
+        self.set_default_size(560, -1)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_border_width(20)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(box)
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup("<big><b>{}</b></big>".format(GLib.markup_escape_text(
+            _("Open an AI agent in this folder"))))
+        box.pack_start(heading, False, False, 0)
+        box.pack_start(wrap_label(
+            _("The agent starts in a terminal as its own restricted account. It works on "
+              "the files in this folder, and anything else it does follows the level you "
+              "chose for it.")), False, False, 0)
+
+        where = Gtk.Box(spacing=8)
+        self.folder_label = Gtk.Label(xalign=0, selectable=True)
+        self.folder_label.set_ellipsize(3)  # Pango.EllipsizeMode.END
+        where.pack_start(self.folder_label, True, True, 0)
+        choose = Gtk.Button(label=_("Choose Another Folder…"))
+        choose.connect("clicked", lambda _b: self._choose_folder())
+        where.pack_start(choose, False, False, 0)
+        box.pack_start(where, False, False, 0)
+
+        self.agents = Gtk.ListBox()
+        self.agents.set_selection_mode(Gtk.SelectionMode.BROWSE)
+        self.agents.connect("row-selected", lambda *_a: self._check())
+        self.agents.connect("row-activated", lambda *_a: self._on_open(None))
+        frame = Gtk.Frame()
+        frame.add(self.agents)
+        box.pack_start(frame, True, True, 0)
+
+        self.message = wrap_label("")
+        box.pack_start(self.message, False, False, 0)
+
+        buttons = Gtk.Box(spacing=8)
+        # Levels are changed in Agent Privileges (the administrator password).
+        change = Gtk.Button(label=_("Change Levels…"))
+        change.set_tooltip_text(_("Choose what each agent may do (Agent Privileges)"))
+        change.connect("clicked", lambda _b: self.app.show_levels(force=True))
+        buttons.pack_start(change, False, False, 0)
+        self.open = Gtk.Button.new_with_mnemonic(_("_Open"))
+        self.open.get_style_context().add_class("suggested-action")
+        self.open.set_can_default(True)
+        self.open.connect("clicked", self._on_open)
+        buttons.pack_end(self.open, False, False, 0)
+        cancel = Gtk.Button.new_with_mnemonic(_("_Cancel"))
+        cancel.connect("clicked", lambda _b: self.destroy())
+        buttons.pack_end(cancel, False, False, 0)
+        box.pack_end(buttons, False, False, 0)
+
+        self.whole_home: dict[str, bool] = {}
+        self.drives: dict[str, bool] = {}
+        self.last_problem: str | None = None
+        self._fill()
+        # Levels changed in Agent Privileges show here when the person comes back.
+        self.connect("focus-in-event", lambda *_a: self._fill())
+        self.show_all()
+        self.open.grab_default()
+        if folder is None:
+            GLib.idle_add(self._choose_folder)
+
+    def _fill(self) -> bool:
+        selected = self._selected()
+        selected = selected[0].name if selected else load_prefs().get("last_agent")
+        for child in self.agents.get_children():
+            self.agents.remove(child)
+        try:
+            policy = Policy.from_json(self.app.broker.get_policy())
+        except BrokerError as e:
+            self.message.set_text(str(e))
+            policy = Policy(configured=False, agents=[])
+        me = getpass.getuser()
+        found = launchable(policy.agents)
+        for agent, path in found:
+            self.whole_home[agent.name] = me in agent.home_access
+            self.drives[agent.name] = me in agent.drive_access
+            row = Gtk.ListBoxRow()
+            row.agent = (agent, path)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=10)
+            name = Gtk.Label(xalign=0)
+            name.set_markup("<b>{}</b>".format(GLib.markup_escape_text(
+                agent.description or agent.name)))
+            text.pack_start(name, False, False, 0)
+            # Translators: {level} is like "2 · Routine", then what that level means.
+            level = wrap_label(_("Level {level}: {meaning}").format(
+                level=level_title(agent.level), meaning=LEVELS[agent.level][1]), "dim-label")
+            text.pack_start(level, False, False, 0)
+            if self.whole_home[agent.name]:
+                text.pack_start(wrap_label(_("May use your whole home folder."), "dim-label"),
+                                False, False, 0)
+            if self.drives[agent.name]:
+                text.pack_start(wrap_label(_("May use your USB sticks and external drives."),
+                                           "dim-label"), False, False, 0)
+            row.add(text)
+            self.agents.add(row)
+            if agent.name == selected:
+                self.agents.select_row(row)
+        if found and self.agents.get_selected_row() is None:
+            self.agents.select_row(self.agents.get_row_at_index(0))
+        if not found:
+            empty = Gtk.ListBoxRow(selectable=False, activatable=False)
+            empty.add(wrap_label(
+                _("No AI agent that Starah can start is installed. On TulsiOS, install one "
+                  "from the Software Center's AI Agents page."), None))
+            empty.get_child().set_margin_top(12)
+            empty.get_child().set_margin_bottom(12)
+            empty.get_child().set_margin_start(12)
+            self.agents.add(empty)
+        self.agents.show_all()
+        self._check()
+        return False
+
+    def _selected(self):
+        row = self.agents.get_selected_row()
+        return getattr(row, "agent", None) if row is not None else None
+
+    def _check(self) -> None:
+        """Shows the folder, and why the agent can't start there (if it can't)."""
+        self.folder_label.set_text(self.folder or _("No folder chosen"))
+        # Translators: a window title; {folder} is a folder's name, e.g. "my-project".
+        self.set_title(_("Open With Starah — {folder}").format(
+            folder=os.path.basename(self.folder.rstrip("/")) or self.folder)
+            if self.folder else _("Open With Starah"))
+        selected = self._selected()
+        problem = None
+        if self.folder is None:
+            problem = (_("Choose the folder the agent should work in."), "")
+        elif selected:
+            name = selected[0].name
+            problem = folder_problem(self.folder, os.path.expanduser("~"),
+                                     self.whole_home.get(name, False),
+                                     self.drives.get(name, False), getpass.getuser())
+        text, hint = problem or ("", "")
+        self.message.set_text(f"{text} {hint}".strip())
+        # What would let it start here, on the greyed-out Open button too.
+        self.open.set_tooltip_text(hint or text or None)
+        self.open.set_sensitive(selected is not None and problem is None)
+        if problem and text != self.last_problem:
+            print(f"starah-session: cannot open here: {text} {hint}".strip(), flush=True)
+        self.last_problem = text if problem else None
+
+    def _choose_folder(self) -> bool:
+        dialog = Gtk.FileChooserDialog(
+            title=_("Choose a Folder for the Agent"), transient_for=self,
+            action=Gtk.FileChooserAction.SELECT_FOLDER)
+        dialog.add_buttons(_("_Cancel"), Gtk.ResponseType.CANCEL,
+                           _("_Select"), Gtk.ResponseType.ACCEPT)
+        dialog.set_current_folder(self.folder or os.path.expanduser("~"))
+        # The person's USB sticks and external drives, one click away.
+        media = os.path.join(MEDIA, getpass.getuser())
+        if os.path.isdir(media):
+            try:
+                dialog.add_shortcut_folder(media)
+            except GLib.Error:
+                pass
+        if dialog.run() == Gtk.ResponseType.ACCEPT:
+            self.folder = dialog.get_filename()
+        dialog.destroy()
+        self._check()
+        return False
+
+    def _on_open(self, _button) -> None:
+        selected = self._selected()
+        if selected is None or self.folder is None or not self.open.get_sensitive():
+            return
+        agent, program = selected
+        cmd = launch_command(self.folder, agent.name, program)
+        if cmd is None:
+            self.message.set_text(_("No terminal program was found to start the agent in."))
+            return
+        prefs = load_prefs()
+        prefs["last_agent"] = agent.name
+        save_prefs(prefs)
+        print(f"starah-session: opening {agent.name} in {self.folder}", flush=True)
+        subprocess.Popen(cmd, cwd=self.folder, start_new_session=True)
+        self.destroy()
+
+
 class StarahApp(Gtk.Application):
     def __init__(self, first: str):
         super().__init__(application_id=APP_ID)
@@ -415,6 +642,25 @@ class StarahApp(Gtk.Application):
         self.broker: Broker | None = None
         self.request_windows: dict[int, RequestWindow] = {}
         self.levels_window: LevelsWindow | None = None
+        # `--launch FOLDER` ("" without one): Open With Starah, in this or the
+        # running instance.
+        self.launch_folder = ""
+        launch = Gio.SimpleAction.new("launch", GLib.VariantType.new("s"))
+        launch.connect("activate", lambda _a, folder: self.show_launch(folder.get_string()))
+        self.add_action(launch)
+
+    def show_launch(self, folder: str) -> None:
+        if self.broker is None:
+            print("starah-session: Starah's broker is not available", file=sys.stderr)
+            return
+        # The same folder again: that window, brought up to date (a permission given
+        # since, say), not a second one.
+        for window in self.get_windows():
+            if isinstance(window, LaunchWindow) and folder and window.folder == folder:
+                window._fill()
+                window.present()
+                return
+        LaunchWindow(self, folder or None).present()
 
     def do_activate(self) -> None:
         if self.started:
@@ -432,7 +678,10 @@ class StarahApp(Gtk.Application):
             print(f"starah-session: {e}", file=sys.stderr)
             self.release()
             return
-        self.show_levels(force=self.first == "show")
+        if self.first == "launch":
+            self.show_launch(self.launch_folder)
+        else:
+            self.show_levels(force=self.first == "show")
         try:
             for r in json.loads(self.broker.requests()):
                 self.show_request(json.dumps(r))
@@ -493,6 +742,24 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--compare" in argv:
         return compare_main()
+    if "--launch" in argv:
+        # Open With Starah: FOLDER (optional) as a full path, handed to the running
+        # instance when there is one.
+        i = argv.index("--launch")
+        folder = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("--") else ""
+        if folder.startswith("file://"):
+            folder = Gio.File.new_for_uri(folder).get_path() or ""
+        folder = os.path.abspath(folder) if folder else ""
+        app = StarahApp("launch")
+        app.launch_folder = folder
+        app.register(None)
+        if app.get_is_remote():
+            app.activate_action("launch", GLib.Variant("s", folder))
+            connection = app.get_dbus_connection()
+            if connection is not None:
+                connection.flush_sync(None)
+            return 0
+        return app.run([sys.argv[0]])
     first = "show" if "--show" in argv else "login"
     app = StarahApp(first)
     return app.run([sys.argv[0]])

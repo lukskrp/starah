@@ -196,6 +196,13 @@ CLI) as its own user, on the human's terminal, in their project folder.
   (`SetHomeAccess`, `starah home AGENT on|off`, a switch in Agent Privileges; asks
   for the administrator password, audited). The agent then gets their home, with
   `HOME` set to it: their logins, settings and SSH keys.
+- **Drives:** a person may let an agent start in a folder on their USB sticks and
+  external drives, `/run/media/PERSON/DRIVE[/…]`.
+  - It is set with `SetDriveAccess`, `starah drives AGENT on|off`, or a switch in Agent
+    Privileges; it asks for the administrator password and is audited.
+  - It is separate from whole-home access. The agent gets only that folder, with its own
+    home, and `TemporaryFileSystem=/run/media` hides the person's other drives.
+  - A drive whose format can't be idmapped is refused, with its format named.
 - **A human who approves everything.** Requests show what will happen. Rejecting is the
   default, but the decision is the human's.
 

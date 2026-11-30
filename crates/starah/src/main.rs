@@ -11,6 +11,8 @@
 //!                                      project folder (or the whole home, if allowed)
 //!   starah home AGENT on|off           let AGENT use your whole home in interactive
 //!                                      sessions (logins, SSH keys, other projects)
+//!   starah drives AGENT on|off         let AGENT start in a folder on your USB sticks
+//!                                      and external drives (/run/media/YOU/…)
 //!   starah ask ACTION TITLE [CHANGE…]  (inside an agent) ask before acting; waits
 //!   starah audit [N]                   the last N audit entries
 //!   starah rules show|check|edit|undo|test   your own rules (a Rhai script)
@@ -30,6 +32,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage: starah status | set AGENT LEVEL… | requests | approve ID [MINUTES] | reject ID\n\
          \x20      | run [--interactive] --agent NAME -- CMD… | home AGENT on|off\n\
+         \x20      | drives AGENT on|off\n\
          \x20      | ask ACTION TITLE [CHANGE…] | audit [N]\n\
          \x20      | rules show | check [FILE] | edit | undo | test AGENT ACTION …"
     );
@@ -159,6 +162,21 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
                     "may now use"
                 } else {
                     "no longer uses"
+                }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        ("drives", [agent, setting]) if setting == "on" || setting == "off" => {
+            broker
+                .set_drive_access(agent, setting == "on")
+                .await
+                .map_err(err)?;
+            eprintln!(
+                "starah: {agent} {} start in a folder on your USB sticks and external drives",
+                if setting == "on" {
+                    "may now"
+                } else {
+                    "may no longer"
                 }
             );
             Ok(ExitCode::SUCCESS)

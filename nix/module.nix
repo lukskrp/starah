@@ -19,10 +19,14 @@ let
   configFile = pkgs.writeText "starah-config.json" (
     builtins.toJSON (
       {
-        agents = lib.mapAttrs (_: a: {
-          inherit (a) level description;
-          home_links = a.homeLinks;
-        }) cfg.agents;
+        agents = lib.mapAttrs (
+          _: a:
+          {
+            inherit (a) level description;
+            home_links = a.homeLinks;
+          }
+          // lib.optionalAttrs (a.command != null) { inherit (a) command; }
+        ) cfg.agents;
         classes = lib.recursiveUpdate (lib.importJSON cfg.classesFile) cfg.extraClasses;
         grant_minutes = cfg.grantMinutes;
         user_prefix = "starah-";
@@ -94,6 +98,17 @@ in
               type = lib.types.str;
               default = "";
               description = "Shown to the human next to the agent.";
+            };
+            command = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "claude";
+              description = ''
+                The program that starts this agent in a terminal. Agents with one are
+                offered by "Open With Starah" (`starah-session --launch FOLDER`, the
+                file manager's right-click menu), which runs
+                `starah run --interactive --agent NAME -- COMMAND` in that folder.
+              '';
             };
             homeLinks = lib.mkOption {
               type = lib.types.attrsOf lib.types.str;

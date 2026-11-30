@@ -1,0 +1,9 @@
+[Nemo Action]
+Name=Open With Starah…
+Comment=Start an AI agent in this folder, at the level you chose for it
+Exec=starah-session --launch %P
+Icon-Name=org.starah.Session
+Selection=none
+Extensions=any;
+Quote=double
+Dependencies=starah-session;

@@ -7,3 +7,8 @@ Exec=starah-session --show
 Icon=org.starah.Session
 Terminal=false
 Categories=Settings;System;Security;
+Actions=open-agent;
+
+[Desktop Action open-agent]
+Name=Open an Agent in a Folder…
+Exec=starah-session --launch

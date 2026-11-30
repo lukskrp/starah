@@ -213,6 +213,10 @@ impl Broker1 {
                     "default_level": spec.level,
                     // People who let this agent use their whole home.
                     "home_access": b.policy.home_access.get(name).cloned().unwrap_or_default(),
+                    // People who let it start in a folder on their USB sticks and drives.
+                    "drive_access": b.policy.drive_access.get(name).cloned().unwrap_or_default(),
+                    // What "Open With Starah" starts (null: not offered there).
+                    "command": spec.command,
                 })
             })
             .collect();
@@ -535,6 +539,32 @@ impl Broker1 {
         Ok(())
     }
 
+    /// The caller lets `agent` start in a folder on their USB sticks and external
+    /// drives (/run/media/PERSON/…), or takes that back. It then sees only that
+    /// folder, with its own logins. Asks for the administrator password.
+    async fn set_drive_access(
+        &self,
+        agent: &str,
+        allow: bool,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<()> {
+        let caller = self.require_human(conn, &hdr, ACTION_CONFIGURE).await?;
+        let Caller::Human(person) = &caller else {
+            return Err(denied("only a person can share their drives"));
+        };
+        let mut b = self.broker.lock().await;
+        b.set_drive_access(agent, person, allow)
+            .map_err(|e| failed(e.to_string()))?;
+        self.save_policy(&b.policy)
+            .map_err(|e| failed(format!("cannot save the policy: {e}")))?;
+        self.audit(
+            "drive-access",
+            json!({ "agent": agent, "person": person, "allow": allow }),
+        );
+        Ok(())
+    }
+
     /// Starts `argv` as agent `agent` on the caller's terminal `tty` (a /dev/pts
     /// the caller opened), in the caller's folder `cwd`, with the allowed variables
     /// of `env`. The agent sees that folder (or, if the caller allowed it, their
@@ -576,7 +606,29 @@ impl Broker1 {
         let person = session::account_by_uid(uid).ok_or_else(|| denied("unknown caller"))?;
         let user = format!("{}{agent}", self.cfg.user_prefix);
         let workspace = format!("{}/{agent}", self.cfg.workspaces);
-        let whole_home = self.broker.lock().await.home_access(agent, &person.name);
+        // A folder on one of the person's USB sticks or external drives is shared on
+        // its own (never with the whole home), if they allowed this agent drives.
+        let drive = session::on_drive(
+            &std::path::Path::new(cwd)
+                .canonicalize()
+                .unwrap_or_else(|_| cwd.into()),
+            &person.name,
+        );
+        let (whole_home, drives) = {
+            let b = self.broker.lock().await;
+            (
+                b.home_access(agent, &person.name),
+                b.drive_access(agent, &person.name),
+            )
+        };
+        if drive && !drives {
+            return Err(denied(format!(
+                "{cwd} is on a USB stick or external drive: allow {agent} to use them in \
+                 Agent Privileges (\"May use USB sticks and external drives\"), \
+                 or run: starah drives {agent} on"
+            )));
+        }
+        let whole_home = whole_home && !drive;
 
         let n = self.next_unit.fetch_add(1, Ordering::Relaxed);
         let stem = format!("starah-{agent}-{}-{n}", std::process::id());
@@ -587,7 +639,14 @@ impl Broker1 {
             "--prepare-session".to_string(),
             uid.to_string(),
             user.clone(),
-            if whole_home { "home" } else { "project" }.to_string(),
+            if drive {
+                "drive"
+            } else if whole_home {
+                "home"
+            } else {
+                "project"
+            }
+            .to_string(),
             cwd.to_string(),
             staging.clone(),
             agent_home.clone(),
@@ -648,6 +707,7 @@ impl Broker1 {
                 cwd,
                 staging: &staging,
                 shared: &shared,
+                drive,
                 env: &vars,
             },
         )
@@ -665,7 +725,8 @@ impl Broker1 {
         self.audit(
             "run",
             json!({ "agent": agent, "argv": argv, "unit": unit, "by": caller.name(),
-                    "interactive": true, "cwd": cwd, "whole_home": whole_home }),
+                    "interactive": true, "cwd": cwd, "whole_home": whole_home,
+                    "drive": drive }),
         );
         // End the session when the agent exits, or stop it when the caller is gone.
         let sender = hdr.sender().map(|s| s.to_string()).unwrap_or_default();

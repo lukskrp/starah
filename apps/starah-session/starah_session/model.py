@@ -131,6 +131,10 @@ class Agent:
     default_level: int
     # People who let this agent use their whole home in interactive sessions.
     home_access: list[str] = field(default_factory=list)
+    # People who let it start in a folder on their USB sticks and external drives.
+    drive_access: list[str] = field(default_factory=list)
+    # The program that starts it in a terminal ("Open With Starah"); None: not offered.
+    command: str | None = None
 
 
 @dataclass
@@ -150,6 +154,8 @@ class Policy:
                     level=int(a["level"]),
                     default_level=int(a.get("default_level", a["level"])),
                     home_access=list(a.get("home_access", [])),
+                    drive_access=list(a.get("drive_access", [])),
+                    command=a.get("command") or None,
                 )
                 for a in data.get("agents", [])
             ],
@@ -325,6 +331,93 @@ def edit_rules_command(which=None, exists=None) -> list[str] | None:
     if starah is None:
         return None
     return terminal_command([starah, "rules", "edit", "--pause-on-error"], which, exists)
+
+
+# ------------------------------------------------------------------ Open With Starah
+
+
+def launchable(agents: list[Agent], which=None, exists=None) -> list[tuple[Agent, str]]:
+    """The agents "Open With Starah" offers: those with a command that is installed,
+    with the program's path."""
+    found = []
+    for agent in agents:
+        path = find_program(agent.command, which, exists) if agent.command else None
+        if path:
+            found.append((agent, path))
+    return found
+
+
+# Where udisks2 mounts a person's USB sticks and external drives (as starahd's MEDIA).
+MEDIA = "/run/media"
+
+
+def on_drive(folder: str, user: str, media: str = MEDIA) -> bool:
+    """Whether `folder` (resolved) is on one of `user`'s drives: MEDIA/USER/DRIVE or
+    a folder in it, not MEDIA/USER itself."""
+    base = os.path.join(media, user) + "/"
+    return folder.startswith(base) and folder[len(base):].strip("/") != ""
+
+
+def folder_problem(folder: str, home: str, whole_home: bool, drives: bool = False,
+                   user: str = "", media: str = MEDIA) -> tuple[str, str] | None:
+    """Why an agent can't be started in `folder` and what would let it, or None.
+    Mirrors starahd's check: a project folder inside your home, not the home itself
+    (unless you let the agent use your whole home), or a folder on a USB stick or
+    external drive (if you let it use those). The broker checks again."""
+    real = os.path.realpath(folder)
+    home = os.path.realpath(home)
+    if not os.path.isdir(real):
+        # Translators: {folder} is a path.
+        return _("{folder} is not a folder.").format(folder=real), ""
+    if user and on_drive(real, user, media):
+        if drives:
+            return None
+        return (_("This folder is on a USB stick or external drive, which this agent "
+                  "may not use."),
+                _("To start it here, allow it in Change Levels…: “May use USB sticks and "
+                  "external drives”. (Drives formatted as exFAT or NTFS may still not "
+                  "work.)"))
+    inside = real == home or real.startswith(home.rstrip("/") + "/")
+    if not inside:
+        return (_("Agents can only work in folders inside your home folder, or on a USB "
+                  "stick or external drive."),
+                _("Choose a project folder there, or copy the project into one."))
+    if real == home and not whole_home:
+        return (_("An agent works in one project folder, not your whole home folder."),
+                _("Choose a project folder inside it, or, to start it here, allow it your "
+                  "whole home in Change Levels…: “May use my whole home folder”."))
+    if "/.snapshots/" in real[len(home):] + "/":
+        return _("Agents can't work inside snapshots."), ""
+    return None
+
+
+# Run in the terminal: go to the folder, start the agent under Starah, and keep the
+# window open on a failure so its message can be read.
+_LAUNCH_SCRIPT = (
+    'cd -- "$1" || exit 1\n'
+    '"$2" run --interactive --agent "$3" -- "$4"\n'
+    'status=$?\n'
+    'if [ "$status" -ne 0 ]; then\n'
+    '  printf "\\n%s " "$5"; read -r _\n'
+    'fi\n'
+    'exit "$status"\n'
+)
+
+
+def launch_command(folder: str, agent: str, program: str,
+                   which=None, exists=None) -> list[str] | None:
+    """`starah run --interactive --agent AGENT -- PROGRAM` in `folder`, in a terminal
+    window; None without starah or a terminal."""
+    starah = find_program("starah", which, exists)
+    if starah is None:
+        return None
+    # Translators: shown in the terminal after an agent failed to start.
+    press = _("Press Enter to close this window.")
+    # A full path: the terminal may not have the system's programs on its PATH.
+    sh = find_program("sh", which, exists) or "/bin/sh"
+    return terminal_command(
+        [sh, "-c", _LAUNCH_SCRIPT, "starah-launch", folder, starah, agent, program, press],
+        which, exists)
 
 
 def rules_summary(status: dict) -> str:

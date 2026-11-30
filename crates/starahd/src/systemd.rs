@@ -73,6 +73,8 @@ pub struct Interactive<'a> {
     pub cwd: &'a str,
     pub staging: &'a str,
     pub shared: &'a str,
+    /// `shared` is on a USB stick or external drive (in /run/media).
+    pub drive: bool,
     pub env: &'a [String],
 }
 
@@ -106,6 +108,17 @@ pub async fn start_interactive(conn: &zbus::Connection, l: &Interactive<'_>) -> 
         ("RemainAfterExit", Value::from(true)),
         ("BindPaths", Value::from(binds)),
     ];
+    if l.drive {
+        // The person's drives are an empty folder too, but for the one shared folder
+        // (root's, so the agent can reach it but write nothing else there).
+        props.push((
+            "TemporaryFileSystem",
+            Value::from(vec![(
+                crate::session::MEDIA.to_string(),
+                "mode=0755".to_string(),
+            )]),
+        ));
+    }
     // Home folders are an empty tmpfs; only the shared folder is mounted into it.
     props.extend(sandbox("tmpfs", vec![l.workspace.to_string()]));
     manager

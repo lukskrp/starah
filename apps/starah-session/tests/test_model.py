@@ -24,6 +24,84 @@ def test_tulsios_packaging_choice(tmp_path):
     assert load_packaging(path) == "ask"
 
 
+def test_open_with_starah_offers_installed_agents_with_a_command():
+    from starah_session.model import Agent, launchable
+
+    agents = [
+        Agent("claude", "Claude Code", 1, 1, command="claude"),
+        Agent("codex", "Codex CLI", 2, 1, command="codex"),
+        Agent("terminal-agent", "Other agents", 1, 1),
+    ]
+    progs = {"claude": "/run/current-system/sw/bin/claude"}
+    found = launchable(agents, which=progs.get, exists=lambda _p: False)
+    assert [(a.name, path) for a, path in found] == [
+        ("claude", "/run/current-system/sw/bin/claude")]
+    policy = Policy.from_json(json.dumps({"agents": [
+        {"name": "claude", "level": 1, "command": "claude"},
+        {"name": "terminal-agent", "level": 1}]}))
+    assert [a.command for a in policy.agents] == ["claude", None]
+
+
+def test_open_with_starah_folder_rule(tmp_path):
+    from starah_session.model import folder_problem
+
+    home = tmp_path / "home"
+    project = home / "proj"
+    project.mkdir(parents=True)
+    (home / ".snapshots" / "1").mkdir(parents=True)
+    # Starts like the home's path, but isn't in it.
+    (tmp_path / "home2").mkdir()
+    assert folder_problem(str(project), str(home), False) is None
+    assert folder_problem(str(project) + "/", str(home), False) is None
+    text, hint = folder_problem(str(home), str(home), False)
+    # The way out is named: the whole-home setting, where it is.
+    assert "not your whole home" in text and "May use my whole home folder" in hint
+    assert "Change Levels" in hint
+    assert folder_problem(str(home), str(home), True) is None
+    assert "inside your home" in folder_problem(str(tmp_path / "home2"), str(home), True)[0]
+    assert "snapshots" in folder_problem(str(home / ".snapshots" / "1"), str(home), True)[0]
+    assert "not a folder" in folder_problem(str(home / "missing"), str(home), False)[0]
+
+
+def test_open_with_starah_drives_are_a_separate_permission(tmp_path):
+    from starah_session.model import folder_problem, on_drive
+
+    home = tmp_path / "home"
+    home.mkdir()
+    media = tmp_path / "media"
+    stick = media / "alice" / "STICK"
+    (stick / "proj").mkdir(parents=True)
+    (media / "bob" / "STICK").mkdir(parents=True)
+
+    def problem(folder, whole_home=False, drives=False):
+        return folder_problem(str(folder), str(home), whole_home, drives, "alice", str(media))
+
+    text, hint = problem(stick)
+    assert "USB stick" in text and "May use USB sticks and external drives" in hint
+    # Whole-home access isn't drive access.
+    assert problem(stick / "proj", whole_home=True) is not None
+    assert problem(stick, drives=True) is None
+    assert problem(stick / "proj", drives=True) is None
+    # Not all of the person's drives at once, nor someone else's.
+    assert problem(media / "alice", drives=True) is not None
+    assert problem(media / "bob" / "STICK", drives=True) is not None
+    assert on_drive(str(stick), "alice", str(media))
+    assert not on_drive(str(media / "alice2" / "X"), "alice", str(media))
+
+
+def test_open_with_starah_command():
+    from starah_session.model import launch_command
+
+    progs = {"starah": "/bin/starah", "tulsi-terminal": "/bin/tulsi-terminal"}
+    cmd = launch_command("/home/a/proj", "claude", "/bin/claude",
+                         which=progs.get, exists=lambda _p: False)
+    assert cmd[:3] == ["/bin/tulsi-terminal", "/bin/sh", "-c"]
+    assert cmd[4:9] == ["starah-launch", "/home/a/proj", "/bin/starah", "claude", "/bin/claude"]
+    assert 'run --interactive --agent "$3" -- "$4"' in cmd[3]
+    assert launch_command("/p", "claude", "/bin/claude", which=lambda _n: None,
+                          exists=lambda _p: False) is None
+
+
 def test_five_levels_match_the_broker():
     assert [name for name, _ in LEVELS] == [
         "Observe", "Propose", "Routine", "Administer", "Delegate"

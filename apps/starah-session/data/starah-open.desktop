@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+MimeType=inode/directory;
+Actions=openWithStarah;
+
+[Desktop Action openWithStarah]
+Name=Open With Starah…
+Icon=org.starah.Session
+Exec=starah-session --launch %f

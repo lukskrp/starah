@@ -35,7 +35,17 @@
 
       systemd.services.demo.script = "sleep infinity";
       systemd.services.demo2.script = "sleep infinity";
-      environment.systemPackages = [ pkgs.jq ];
+      environment.systemPackages = [
+        pkgs.jq
+        pkgs.dosfstools
+      ];
+      # A USB stick (formatted FAT in the test).
+      virtualisation.emptyDiskImages = [ 64 ];
+      # A session on a drive: who, where, and which of alice's drives it can see.
+      environment.etc."starah-test/session-drive".source = pkgs.writeShellScript "session-drive" ''
+        cd "$1"
+        exec script -qec "starah run --interactive --agent tester -- /run/current-system/sw/bin/sh -c 'id -un; pwd; echo HOME=\$HOME; echo made > made.txt; echo DRIVES: \$(ls -A /run/media/alice); echo HOMES: \$(ls -A /home)' " /dev/null
+      '';
       # An interactive agent session, as a person starts one in their terminal
       # (`script` gives the client a real terminal). Prints what the agent sees.
       environment.etc."starah-test/session".source = pkgs.writeShellScript "session" ''
@@ -217,6 +227,36 @@
           assert "secret" in out and "HOME=/home/alice" in out, out
           assert '"event":"home-access"' in machine.succeed(alice("starah audit 50"))
           machine.succeed(alice("starah home tester off"))
+
+      with subtest("interactive: a USB stick only with its own permission, and only that folder"):
+          # Mounted as udisks2 does: /run/media/alice/LABEL, the files alice's, the
+          # folder of her drives hers alone.
+          machine.succeed("mkfs.vfat -n STICK /dev/vdb")
+          machine.succeed("mkdir -p /run/media/alice/STICK /run/media/alice/OTHER && chown alice /run/media/alice && chmod 0700 /run/media/alice")
+          machine.succeed("mount -o uid=$(id -u alice),gid=$(id -g alice) /dev/vdb /run/media/alice/STICK")
+          machine.succeed(alice("mkdir /run/media/alice/STICK/proj"))
+          out = machine.fail(alice("/etc/starah-test/session-drive /run/media/alice/STICK 2>&1"))
+          assert "starah drives tester on" in out, out
+          # Whole-home access is not drive access.
+          machine.succeed(alice("starah home tester on"))
+          machine.fail(alice("/etc/starah-test/session-drive /run/media/alice/STICK/proj"))
+          machine.succeed(alice("starah home tester off"))
+          machine.succeed(alice("starah drives tester on"))
+          for folder in ["/run/media/alice/STICK", "/run/media/alice/STICK/proj"]:
+              out = machine.succeed(alice(f"/etc/starah-test/session-drive {folder}"))
+              machine.log(out)
+              assert "starah-tester" in out and folder in out, out
+              assert "HOME=/var/lib/starah-agents/tester/home/alice" in out, out
+              assert "DRIVES: STICK" in out and "OTHER" not in out, out  # only the shared drive
+              assert out.split("HOMES:")[1].strip() == "", out  # no home at all
+              assert machine.succeed(f"stat -c %U {folder}/made.txt").strip() == "alice"
+          # Not all of the drives at once.
+          machine.fail(alice("/etc/starah-test/session-drive /run/media/alice"))
+          assert '"event":"drive-access"' in machine.succeed(alice("starah audit 50"))
+          machine.succeed(alice("starah drives tester off"))
+          machine.fail(alice("/etc/starah-test/session-drive /run/media/alice/STICK"))
+          machine.wait_until_succeeds("test -z \"$(ls -A /run/starah/sessions 2>/dev/null)\"", timeout=30)
+          machine.succeed("umount /run/media/alice/STICK")
 
       with subtest("interactive: the agent stops when its terminal goes away"):
           # A terminal of alice's running the client (its own unit, so the test can close it).

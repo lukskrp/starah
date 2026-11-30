@@ -49,6 +49,10 @@ python3Packages.buildPythonApplication {
   postInstall = ''
     install -Dm644 data/org.starah.Session.svg \
       $out/share/icons/hicolor/scalable/apps/org.starah.Session.svg
+    # Open With Starah in the file manager's right-click menu: Nemo (a folder, or a
+    # folder's background) and Dolphin and its forks (a folder).
+    install -Dm644 data/*.nemo_action -t $out/share/nemo/actions
+    install -Dm644 data/starah-open.desktop -t $out/share/kio/servicemenus
 
     mkdir -p po && cp -r ${po}/. po/ && chmod -R u+w po
     find po -maxdepth 1 -name '*.po' -printf '%f\n' | sed 's/\.po$//' | sort > po/LINGUAS

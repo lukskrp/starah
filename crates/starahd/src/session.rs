@@ -128,6 +128,66 @@ pub fn prepare_main(args: &[String]) -> i32 {
     }
 }
 
+/// Where udisks2 mounts a person's USB sticks and external drives.
+pub const MEDIA: &str = "/run/media";
+
+/// Whether `real` (resolved) is in a drive of `person`'s: /run/media/PERSON/DRIVE
+/// or a folder in it (not /run/media/PERSON itself).
+pub fn on_drive(real: &Path, person: &str) -> bool {
+    real.strip_prefix(Path::new(MEDIA).join(person))
+        .is_ok_and(|rest| rest.components().next().is_some())
+}
+
+/// A folder on one of the caller's drives an agent may work in: theirs, a directory.
+pub fn check_drive(cwd: &Path, caller: &Account) -> Result<PathBuf, String> {
+    let real = cwd
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", cwd.display()))?;
+    if !on_drive(&real, &caller.name) {
+        return Err(format!("{} is not on a drive of yours", real.display()));
+    }
+    let meta = std::fs::metadata(&real).map_err(|e| format!("{}: {e}", real.display()))?;
+    if !meta.is_dir() || meta.uid() != caller.uid {
+        return Err(format!("{} is not a folder of yours", real.display()));
+    }
+    Ok(real)
+}
+
+/// mountinfo writes a space as \040 (and tab, newline, backslash likewise).
+fn unescape_mountinfo(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let octal = i + 3 < b.len()
+            && (b'0'..=b'3').contains(&b[i + 1])
+            && b[i + 2..i + 4].iter().all(|c| (b'0'..=b'7').contains(c));
+        if b[i] == b'\\' && octal {
+            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The filesystem type mounted at or above `path` (from /proc/self/mountinfo).
+fn fs_type(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let mut best: Option<(usize, String)> = None;
+    for line in text.lines() {
+        let (left, right) = line.split_once(" - ")?;
+        let point = unescape_mountinfo(left.split(' ').nth(4)?);
+        let fstype = right.split(' ').next()?;
+        if path.starts_with(&point) && best.as_ref().is_none_or(|(n, _)| point.len() >= *n) {
+            best = Some((point.len(), fstype.to_string()));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
 /// The folder a session shares, and where the agent sees it: the project folder,
 /// or (when the person allowed this agent their home) the whole home.
 pub fn shared_folder(cwd: &Path, caller: &Account, whole_home: bool) -> Result<PathBuf, String> {
@@ -149,7 +209,7 @@ pub fn shared_folder(cwd: &Path, caller: &Account, whole_home: bool) -> Result<P
 
 fn prepare(args: &[String]) -> Result<(), String> {
     let [uid, agent_user, mode, cwd, staging, agent_home, links @ ..] = args else {
-        return Err("usage: --prepare-session CALLER_UID AGENT_USER project|home CWD STAGING AGENT_HOME [LINK=TARGET…]".into());
+        return Err("usage: --prepare-session CALLER_UID AGENT_USER project|home|drive CWD STAGING AGENT_HOME [LINK=TARGET…]".into());
     };
     let caller = uid
         .parse()
@@ -158,7 +218,12 @@ fn prepare(args: &[String]) -> Result<(), String> {
         .ok_or("unknown caller")?;
     let agent = account_by_name(agent_user).ok_or("unknown agent user")?;
     let whole_home = mode == "home";
-    let project = shared_folder(Path::new(cwd), &caller, whole_home)?;
+    let drive = mode == "drive";
+    let project = if drive {
+        check_drive(Path::new(cwd), &caller)?
+    } else {
+        shared_folder(Path::new(cwd), &caller, whole_home)?
+    };
     if !whole_home && project != Path::new(cwd) {
         return Err(format!(
             "{cwd} must be given resolved ({})",
@@ -180,10 +245,22 @@ fn prepare(args: &[String]) -> Result<(), String> {
         "X-mount.idmap=u:{}:{}:1 g:{}:{}:1",
         caller.uid, agent.uid, caller.gid, agent.gid
     );
-    run(Command::new("mount")
+    let mounted = run(Command::new("mount")
         .args(["--bind", "-o", &idmap])
         .arg(&project)
-        .arg(staging))?;
+        .arg(staging));
+    if let Err(e) = mounted {
+        let _ = std::fs::remove_dir(staging);
+        if drive {
+            // Some formats (exFAT, NTFS) can't be shared through an idmapped mount.
+            let fstype = fs_type(&project).unwrap_or_else(|| "unknown".into());
+            return Err(format!(
+                "this drive's format ({fstype}) can't be shared with an agent: \
+                 copy the project into your home, or onto a drive formatted another way ({e})"
+            ));
+        }
+        return Err(e);
+    }
 
     if whole_home {
         return Ok(()); // the agent uses the person's own home, logins and all
@@ -310,5 +387,26 @@ mod tests {
             "not someone else's"
         );
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn drives_are_the_persons_own_media_folders() {
+        assert!(on_drive(Path::new("/run/media/alice/STICK"), "alice"));
+        assert!(on_drive(Path::new("/run/media/alice/STICK/proj"), "alice"));
+        assert!(
+            !on_drive(Path::new("/run/media/alice"), "alice"),
+            "not all of them"
+        );
+        assert!(
+            !on_drive(Path::new("/run/media/bob/STICK"), "alice"),
+            "not someone else's"
+        );
+        assert!(!on_drive(Path::new("/run/media/alice2/STICK"), "alice"));
+        assert!(!on_drive(Path::new("/mnt/data"), "alice"));
+        assert_eq!(
+            unescape_mountinfo(r"/run/media/alice/My\040Stick"),
+            "/run/media/alice/My Stick"
+        );
+        assert_eq!(unescape_mountinfo(r"/a\b\0"), r"/a\b\0");
     }
 }

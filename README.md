@@ -43,6 +43,21 @@ starah rules edit                                 # your own rules (a Rhai scrip
 In a graphical session, `starah-session` handles all of this. It shows the setup at first
 login, a summary at later logins, and a window for each request.
 
+**Open With Starah** (`starah-session --launch [FOLDER]`) picks an installed agent, shows
+the level it runs at, and starts it in FOLDER in a terminal, with
+`starah run --interactive`. File managers offer it on a folder's right-click menu: Nemo
+actions and a KIO service menu are installed with starah-session. An agent is offered
+there when it declares the program that starts it
+(`services.starah.agents.<name>.command`).
+
+Interactive agents start in a project folder inside your home. Two settings in Agent
+Privileges widen this for each agent, each asking for the administrator password:
+- **your whole home** (`starah home AGENT on|off`);
+- **USB sticks and external drives** (`starah drives AGENT on|off`). These are folders in
+  `/run/media/YOU/`, and the agent sees only the one it starts in. The folder is shared
+  through an idmapped mount, which FAT, ext4, btrfs and xfs support. exFAT and NTFS
+  drives may not be shareable, and the agent then refuses to start, naming the format.
+
 ## Layout
 - `crates/starah-policy`: the policy engine (levels, classes, requests, grants).
 - `crates/starahd`: the broker (`org.starah.Broker1`).

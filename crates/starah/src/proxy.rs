@@ -32,6 +32,7 @@ pub trait Broker1 {
         tty: &str,
     ) -> zbus::Result<String>;
     fn set_home_access(&self, agent: &str, allow: bool) -> zbus::Result<()>;
+    fn set_drive_access(&self, agent: &str, allow: bool) -> zbus::Result<()>;
     fn wait(&self, unit: &str) -> zbus::Result<i32>;
     fn audit_log(&self, limit: u32) -> zbus::Result<String>;
     fn get_rules(&self) -> zbus::Result<String>;
