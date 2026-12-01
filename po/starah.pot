@@ -16,18 +16,18 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: apps/starah-session/starah_session/app.py:72
-#: apps/starah-session/starah_session/app.py:172
+#: apps/starah-session/starah_session/app.py:73
+#: apps/starah-session/starah_session/app.py:173
 msgid "Compare Levels"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:82
+#: apps/starah-session/starah_session/app.py:83
 msgid "What each level lets an agent do"
 msgstr ""
 
 #. Translators: the table's legend; keep {allow}, {ask} and {deny} (the
 #. marks ✓, ? and ✗).
-#: apps/starah-session/starah_session/app.py:87
+#: apps/starah-session/starah_session/app.py:88
 #, python-brace-format
 msgid ""
 "{allow} on its own   ·   {ask} asks you first (you approve or reject each "
@@ -35,41 +35,41 @@ msgid ""
 msgstr ""
 
 #. Translators: a table cell's tooltip, e.g. "Routine: Asks you first".
-#: apps/starah-session/starah_session/app.py:113
+#: apps/starah-session/starah_session/app.py:114
 #, python-brace-format
 msgid "{level}: {verdict}"
 msgstr ""
 
 #. Translators: "Edit Rules…" is the button's name in Agent Privileges.
-#: apps/starah-session/starah_session/app.py:118
+#: apps/starah-session/starah_session/app.py:119
 msgid ""
 "Starah answers each request from the agent's level. Your own rules (Edit "
 "Rules…) can change the answer for particular agents and actions, but never "
 "allow what the last row forbids."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:121
-#: apps/starah-session/starah_session/app.py:292
+#: apps/starah-session/starah_session/app.py:122
+#: apps/starah-session/starah_session/app.py:301
 msgid "_Close"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:134
+#: apps/starah-session/starah_session/app.py:135
 msgid "Starah Setup"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:134
+#: apps/starah-session/starah_session/app.py:135
 msgid "Agent Privileges"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:143
+#: apps/starah-session/starah_session/app.py:144
 msgid "Choose what AI agents may do"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:143
+#: apps/starah-session/starah_session/app.py:144
 msgid "AI agents on this computer"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:146
+#: apps/starah-session/starah_session/app.py:147
 msgid ""
 "Agents run as their own restricted accounts. When an agent needs a "
 "privilege, Starah answers for you from the level you choose here, and asks "
@@ -77,46 +77,54 @@ msgid ""
 "Privileges”."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:151
+#: apps/starah-session/starah_session/app.py:152
 msgid ""
 "These are the privilege levels you chose. Agents ask you for anything their "
 "level does not allow on its own."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:164
+#: apps/starah-session/starah_session/app.py:165
 msgid ""
 "⚠ This covers agents your system starts under Starah. An agent you installed "
 "some other way (npm, pip, a script from a website, a downloaded program) "
 "runs as you, with access to all your files."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:173
+#: apps/starah-session/starah_session/app.py:174
 msgid "What each level lets an agent do, side by side"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:177
+#: apps/starah-session/starah_session/app.py:178
 msgid "Learn More"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:185
+#: apps/starah-session/starah_session/app.py:186
 msgid "Edit Rules…"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:187
+#: apps/starah-session/starah_session/app.py:188
 msgid ""
 "Opens your rules (/etc/starah/rules.rhai) in a terminal editor; they are "
 "checked before they are used, and saving asks for the administrator password."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:218
+#: apps/starah-session/starah_session/app.py:202
+msgid "Activity…"
+msgstr ""
+
+#: apps/starah-session/starah_session/app.py:203
+msgid "What the agents did on this computer, and undoing it"
+msgstr ""
+
+#: apps/starah-session/starah_session/app.py:232
 msgid "What exactly?"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:230
+#: apps/starah-session/starah_session/app.py:239
 msgid "May use my whole home folder"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:233
+#: apps/starah-session/starah_session/app.py:242
 msgid ""
 "Off: it sees only the folder you start it in, and has its own logins. On: it "
 "works as if it were you in your files — your logins and settings, your SSH "
@@ -124,11 +132,11 @@ msgid ""
 "still follow its level."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:244
+#: apps/starah-session/starah_session/app.py:253
 msgid "May use USB sticks and external drives"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:247
+#: apps/starah-session/starah_session/app.py:256
 msgid ""
 "Off: it can't start in a folder on a USB stick or external drive. On: it may "
 "work in the drive folder you start it in — only that folder, with its own "
@@ -137,175 +145,175 @@ msgid ""
 "the agent won't start there."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:265
+#: apps/starah-session/starah_session/app.py:274
 msgid "When software you install has no TulsiOS package"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:275
+#: apps/starah-session/starah_session/app.py:284
 msgid ""
 "A recipe packages common downloads (AppImages, .deb and .rpm files, programs "
 "and source code in archives) from tested templates, without an AI model. The "
 "Assistant can package almost anything, but needs one."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:283
+#: apps/starah-session/starah_session/app.py:292
 msgid "Show this when I log in"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:297
+#: apps/starah-session/starah_session/app.py:306
 msgid "_Save"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:297
+#: apps/starah-session/starah_session/app.py:306
 msgid "_Save and continue"
 msgstr ""
 
 #. Translators: {error} is a system message, often in English.
-#: apps/starah-session/starah_session/app.py:327
-#: apps/starah-session/starah_session/app.py:344
+#: apps/starah-session/starah_session/app.py:336
+#: apps/starah-session/starah_session/app.py:353
 #, python-brace-format
 msgid "Not changed: {error}"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:333
+#: apps/starah-session/starah_session/app.py:342
 #, python-brace-format
 msgid "{agent} may now use your whole home folder."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:334
+#: apps/starah-session/starah_session/app.py:343
 #, python-brace-format
 msgid "{agent} no longer uses your whole home folder."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:350
+#: apps/starah-session/starah_session/app.py:359
 #, python-brace-format
 msgid "{agent} may now use your USB sticks and external drives."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:351
+#: apps/starah-session/starah_session/app.py:360
 #, python-brace-format
 msgid "{agent} no longer uses your USB sticks and external drives."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:364
+#: apps/starah-session/starah_session/app.py:373
 msgid "Saving… (you may be asked for your password)"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:368
+#: apps/starah-session/starah_session/app.py:377
 #, python-brace-format
 msgid "Not saved: {error}"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:384
+#: apps/starah-session/starah_session/app.py:393
 msgid "Agent Request"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:400
+#: apps/starah-session/starah_session/app.py:409
 msgid "Changes:"
 msgstr ""
 
 #. Translators: "Allow for [10] minutes", around a number field.
-#: apps/starah-session/starah_session/app.py:415
+#: apps/starah-session/starah_session/app.py:424
 msgid "Allow for"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:417
+#: apps/starah-session/starah_session/app.py:426
 msgid "minutes"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:424
+#: apps/starah-session/starah_session/app.py:433
 msgid "_Reject"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:426
+#: apps/starah-session/starah_session/app.py:435
 msgid "_Approve"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:439
+#: apps/starah-session/starah_session/app.py:448
 #, python-brace-format
 msgid "Could not answer: {error}"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:457
-#: apps/starah-session/starah_session/app.py:581
+#: apps/starah-session/starah_session/app.py:466
+#: apps/starah-session/starah_session/app.py:590
 msgid "Open With Starah"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:466
+#: apps/starah-session/starah_session/app.py:475
 msgid "Open an AI agent in this folder"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:469
+#: apps/starah-session/starah_session/app.py:478
 msgid ""
 "The agent starts in a terminal as its own restricted account. It works on "
 "the files in this folder, and anything else it does follows the level you "
 "chose for it."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:477
+#: apps/starah-session/starah_session/app.py:486
 msgid "Choose Another Folder…"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:495
+#: apps/starah-session/starah_session/app.py:504
 msgid "Change Levels…"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:496
+#: apps/starah-session/starah_session/app.py:505
 msgid "Choose what each agent may do (Agent Privileges)"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:499
+#: apps/starah-session/starah_session/app.py:508
 msgid "_Open"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:504
-#: apps/starah-session/starah_session/app.py:604
+#: apps/starah-session/starah_session/app.py:513
+#: apps/starah-session/starah_session/app.py:613
 msgid "_Cancel"
 msgstr ""
 
 #. Translators: {level} is like "2 · Routine", then what that level means.
-#: apps/starah-session/starah_session/app.py:543
+#: apps/starah-session/starah_session/app.py:552
 #, python-brace-format
 msgid "Level {level}: {meaning}"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:547
+#: apps/starah-session/starah_session/app.py:556
 msgid "May use your whole home folder."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:550
+#: apps/starah-session/starah_session/app.py:559
 msgid "May use your USB sticks and external drives."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:561
+#: apps/starah-session/starah_session/app.py:570
 msgid ""
 "No AI agent that Starah can start is installed. On TulsiOS, install one from "
 "the Software Center's AI Agents page."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:577
+#: apps/starah-session/starah_session/app.py:586
 msgid "No folder chosen"
 msgstr ""
 
 #. Translators: a window title; {folder} is a folder's name, e.g. "my-project".
-#: apps/starah-session/starah_session/app.py:579
+#: apps/starah-session/starah_session/app.py:588
 #, python-brace-format
 msgid "Open With Starah — {folder}"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:585
+#: apps/starah-session/starah_session/app.py:594
 msgid "Choose the folder the agent should work in."
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:602
+#: apps/starah-session/starah_session/app.py:611
 msgid "Choose a Folder for the Agent"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:605
+#: apps/starah-session/starah_session/app.py:614
 msgid "_Select"
 msgstr ""
 
-#: apps/starah-session/starah_session/app.py:627
+#: apps/starah-session/starah_session/app.py:636
 msgid "No terminal program was found to start the agent in."
 msgstr ""
 

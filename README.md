@@ -41,7 +41,25 @@ starah rules edit                                 # your own rules (a Rhai scrip
 ```
 
 In a graphical session, `starah-session` handles all of this. It shows the setup at first
-login, a summary at later logins, and a window for each request.
+login, a summary at later logins, and a window for each request. Each agent's level is
+set on a vertical slider (`starah_session/slider.py`).
+- The scale runs from cool blue (Observe) to warm red (Delegate), and the knob takes the
+  colour of where it is. Delegate has a small yellow warning sign beside it: it is the
+  risky choice.
+- The knob grows while it is dragged, then springs onto the nearest level as it is let
+  go.
+- The arrow keys work too.
+
+**What agents did.** The audit log also records what came of a request:
+- A system service that made a change for an agent (TulsiOS' tulsid) reports it with
+  `Broker1.Record` (root only). The log's `change` entry names the change (a commit)
+  and who allowed it: the person who approved the request, the agent's level, or your
+  rules.
+- With `services.starah.homeSnapshots` set to a snapper command (`[ "snapper" "-c" "home" ]`),
+  each interactive session on a folder under /home gets a `pre` snapshot before the
+  agent starts and a `post` one when it ends (`snapshots` entry). Comparing them shows
+  what the agent changed in your files. TulsiOS' Agent Activity shows both, with Undo
+  and Put Back; Agent Privileges' **Activity…** button opens it when it is installed.
 
 **Open With Starah** (`starah-session --launch [FOLDER]`) picks an installed agent, shows
 the level it runs at, and starts it in FOLDER in a terminal, with

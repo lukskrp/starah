@@ -28,6 +28,7 @@ from gi.repository import Gio, GLib, Otk as Gtk  # noqa: E402
 
 from .broker import Broker, BrokerError  # noqa: E402
 from .i18n import _  # noqa: E402
+from .slider import LevelSlider  # noqa: E402
 from .model import (  # noqa: E402
     CLASSES,
     LEVELS,
@@ -155,7 +156,7 @@ class LevelsWindow(Gtk.ApplicationWindow):
         grid = Gtk.Grid(column_spacing=12, row_spacing=6, margin_end=12)
         # Many agents scroll, so the window (and its Save button) stays on screen.
         scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                      propagate_natural_height=True, max_content_height=380)
+                                      propagate_natural_height=True, max_content_height=480)
         scroller.add(grid)
         box.pack_start(scroller, True, True, 6)
 
@@ -194,37 +195,45 @@ class LevelsWindow(Gtk.ApplicationWindow):
             self._refresh_rules()
             # After editing in the terminal, the status shows the result.
             self.connect("focus-in-event", lambda *_a: self._refresh_rules())
+        # What the agents did, with Undo (TulsiOS' Agent Activity), where installed.
+        activity = shutil.which("tulsi-agent-activity") or next(
+            (p for p in ("/run/current-system/sw/bin/tulsi-agent-activity",) if os.path.exists(p)), None)
+        if not setup and activity:
+            seen = Gtk.Button(label=_("Activity…"))
+            seen.set_tooltip_text(_("What the agents did on this computer, and undoing it"))
+            seen.connect("clicked", lambda _b: subprocess.Popen([activity], start_new_session=True))
+            links.pack_start(seen, False, False, 0)
         box.pack_start(links, False, False, 0)
         if self.rules_label is not None:
             box.pack_start(self.rules_label, False, False, 0)
-        self.combos: dict[str, Gtk.ComboBoxText] = {}
+        self.combos: dict[str, LevelSlider] = {}
         self.initial: dict[str, int] = {}
         row = 0
         for agent in policy.agents:
+            # The level: a slider from cool (Observe) up to warm (Delegate); beside it,
+            # who the agent is and what its level means.
+            combo = LevelSlider(agent.level, agent.name)
+            grid.attach(combo, 0, row, 1, 1)
+            about = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                            valign=Gtk.Align.CENTER)
             name = Gtk.Label(xalign=0)
             name.set_markup(f"<b>{GLib.markup_escape_text(agent.name)}</b>")
-            grid.attach(name, 0, row, 1, 1)
-            combo = Gtk.ComboBoxText()
-            for level in range(len(LEVELS)):
-                combo.append(str(level), level_title(level))
-            combo.set_active(agent.level)
-            grid.attach(combo, 1, row, 1, 1)
+            about.pack_start(name, False, False, 0)
+            if agent.description:
+                about.pack_start(wrap_label(agent.description), False, False, 0)
             explain = wrap_label(LEVELS[agent.level][1])
+            explain.set_max_width_chars(45)
             explain.get_style_context().add_class("dim-label")
+            about.pack_start(explain, False, False, 0)
             # What exactly the chosen level lets it do, ask about, and never do.
             details = wrap_label("")
             details.set_margin_start(12)
             details.set_markup(breakdown_markup(agent.level))
             exactly = Gtk.Expander(label=_("What exactly?"))
             exactly.add(details)
+            about.pack_start(exactly, False, False, 0)
             combo.connect("changed", self._on_level_changed, explain, details)
-            row += 1
-            if agent.description:
-                grid.attach(wrap_label(agent.description), 0, row, 2, 1)
-                row += 1
-            grid.attach(explain, 0, row, 2, 1)
-            row += 1
-            grid.attach(exactly, 0, row, 2, 1)
+            grid.attach(about, 1, row, 1, 1)
             row += 1
             # What an agent started in a terminal may see of the person's files.
             home = Gtk.CheckButton(label=_("May use my whole home folder"))
@@ -311,7 +320,7 @@ class LevelsWindow(Gtk.ApplicationWindow):
         self.rules_label.set_text(rules_summary(status))
         return False
 
-    def _on_level_changed(self, combo: Gtk.ComboBoxText, explain: Gtk.Label,
+    def _on_level_changed(self, combo: LevelSlider, explain: Gtk.Label,
                           details: Gtk.Label) -> None:
         explain.set_text(LEVELS[combo.get_active()][1])
         details.set_markup(breakdown_markup(combo.get_active()))

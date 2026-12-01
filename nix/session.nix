@@ -34,7 +34,10 @@ python3Packages.buildPythonApplication {
     gettext
   ];
   buildInputs = [ otk ];
-  dependencies = with python3Packages; [ pygobject3 ];
+  dependencies = with python3Packages; [
+    pygobject3
+    pycairo # the level slider draws itself
+  ];
 
   nativeCheckInputs = [
     python3Packages.pytestCheckHook
