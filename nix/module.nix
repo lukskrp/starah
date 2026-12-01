@@ -35,6 +35,7 @@ let
         agent_path = "/run/current-system/sw/bin";
       }
       // lib.optionalAttrs (cfg.rules.initial != null) { initial_rules = cfg.rules.initial; }
+      // lib.optionalAttrs (cfg.homeSnapshots != null) { snapshot_command = cfg.homeSnapshots; }
     )
   );
 
@@ -140,6 +141,18 @@ in
         actions."org.example.frobnicate" = "routine";
       };
       description = "Merged over classesFile.";
+    };
+
+    homeSnapshots = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      example = lib.literalExpression ''[ "''${pkgs.snapper}/bin/snapper" "-c" "home" ]'';
+      description = ''
+        A snapper command for the home folders. When set, an interactive session
+        that works on a folder under /home is bracketed by a pre and a post
+        snapshot (recorded in the audit log), so what the agent changed can be
+        seen and put back. null: no snapshots.
+      '';
     };
 
     grantMinutes = lib.mkOption {

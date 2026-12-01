@@ -45,6 +45,12 @@ pub struct DaemonConfig {
     /// The rules file a new system starts with (the commented example if unset).
     #[serde(default)]
     pub initial_rules: Option<String>,
+    /// A snapper command for the people's home folders (e.g. `["snapper", "-c",
+    /// "home"]`): an interactive session that shares a folder under /home is
+    /// bracketed by a pre and a post snapshot, so what it changed can be seen and
+    /// put back. None: no snapshots.
+    #[serde(default)]
+    pub snapshot_command: Option<Vec<String>>,
 }
 
 fn default_prefix() -> String {
@@ -89,6 +95,54 @@ pub struct Broker1 {
     next_unit: AtomicU64,
     /// The person's rules (rules.rhai). Locked after `broker` when both are held.
     rules: Arc<Mutex<RulesFile>>,
+}
+
+/// Appends an entry to the audit log (and the journal).
+fn write_audit(state_dir: &Path, event: &str, fields: serde_json::Value) {
+    let mut entry = json!({ "time": now(), "event": event });
+    if let (Some(e), Some(f)) = (entry.as_object_mut(), fields.as_object()) {
+        for (k, v) in f {
+            e.insert(k.clone(), v.clone());
+        }
+    }
+    let line = entry.to_string();
+    eprintln!("starah: {line}");
+    let path = state_dir.join("audit.jsonl");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Takes a snapshot of the home folders through `command` (snapper), as root in a
+/// transient unit; returns its number. `pre`: the pre snapshot it closes.
+async fn snapshot(
+    conn: &Connection,
+    command: &[String],
+    state_dir: &Path,
+    stem: &str,
+    description: &str,
+    pre: Option<&str>,
+) -> Option<String> {
+    let kind = if pre.is_some() { "post" } else { "pre" };
+    let out = state_dir.join("snapshots").join(format!("{stem}.{kind}"));
+    let mut args = vec![
+        "--snapshot".to_string(),
+        kind.to_string(),
+        out.to_string_lossy().into_owned(),
+        description.to_string(),
+        pre.unwrap_or("-").to_string(),
+    ];
+    args.extend(command.iter().cloned());
+    let ok = systemd::run_root(conn, &format!("{stem}-snapshot-{kind}.service"), &args)
+        .await
+        .unwrap_or(false);
+    let number = std::fs::read_to_string(&out).ok()?.trim().to_string();
+    let _ = std::fs::remove_file(&out);
+    (ok && !number.is_empty()).then_some(number)
 }
 
 fn now() -> u64 {
@@ -172,22 +226,7 @@ impl Broker1 {
     }
 
     fn audit(&self, event: &str, fields: serde_json::Value) {
-        let mut entry = json!({ "time": now(), "event": event });
-        if let (Some(e), Some(f)) = (entry.as_object_mut(), fields.as_object()) {
-            for (k, v) in f {
-                e.insert(k.clone(), v.clone());
-            }
-        }
-        let line = entry.to_string();
-        eprintln!("starah: {line}");
-        let path = self.state_dir.join("audit.jsonl");
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            let _ = writeln!(f, "{line}");
-        }
+        write_audit(&self.state_dir, event, fields);
     }
 
     fn save_policy(&self, policy: &Policy) -> std::io::Result<()> {
@@ -694,6 +733,20 @@ impl Broker1 {
                 agent_home.clone()
             }
         ));
+        // The agent works on the person's own files: a snapshot first, so Agent
+        // Activity can show and put back what the session changed.
+        let snapshot_command = self
+            .cfg
+            .snapshot_command
+            .clone()
+            .filter(|c| !c.is_empty() && !drive && shared.starts_with("/home/"));
+        let description = format!("Starah: {agent} in {shared}");
+        let pre = match &snapshot_command {
+            Some(command) => {
+                snapshot(conn, command, &self.state_dir, &stem, &description, None).await
+            }
+            None => None,
+        };
         let started = systemd::start_interactive(
             conn,
             &systemd::Interactive {
@@ -726,11 +779,12 @@ impl Broker1 {
             "run",
             json!({ "agent": agent, "argv": argv, "unit": unit, "by": caller.name(),
                     "interactive": true, "cwd": cwd, "whole_home": whole_home,
-                    "drive": drive }),
+                    "drive": drive, "snapshot_pre": pre }),
         );
         // End the session when the agent exits, or stop it when the caller is gone.
         let sender = hdr.sender().map(|s| s.to_string()).unwrap_or_default();
         let (conn, unit_w, units) = (conn.clone(), unit.clone(), self.units.clone());
+        let (state_dir, agent_w) = (self.state_dir.clone(), agent.to_string());
         tokio::spawn(async move {
             systemd::watch_session(&conn, &unit_w, &sender).await;
             let _ = systemd::run_root(
@@ -740,6 +794,16 @@ impl Broker1 {
             )
             .await;
             units.lock().await.remove(&unit_w);
+            if let (Some(command), Some(pre)) = (snapshot_command, pre) {
+                let post =
+                    snapshot(&conn, &command, &state_dir, &stem, &description, Some(&pre)).await;
+                write_audit(
+                    &state_dir,
+                    "snapshots",
+                    json!({ "agent": agent_w, "unit": unit_w, "shared": shared,
+                            "pre": pre, "post": post }),
+                );
+            }
         });
         Ok(unit)
     }
@@ -904,6 +968,36 @@ impl Broker1 {
                    "class": d.class, "by_rules": d.by_rules, "rules_error": failure })
             .to_string(),
         )
+    }
+
+    /// A system service (root) records a change an agent made through it: `user` is
+    /// the agent's account (`starah-<name>`), `action` the polkit action it was
+    /// allowed, `change` the service's id for it (tulsid: a commit) and `summary`
+    /// what it did. The audit log then names the change and who approved it, which
+    /// Agent Activity shows with an Undo.
+    async fn record(
+        &self,
+        user: &str,
+        action: &str,
+        change: &str,
+        summary: &str,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<()> {
+        let (caller, _) = self.caller(conn, &hdr).await?;
+        if caller != Caller::Root {
+            return Err(denied("only system services may record changes"));
+        }
+        let Some(agent) = self.agent_of_user(user) else {
+            return Err(failed(format!("{user} is not an agent")));
+        };
+        let approval = self.broker.lock().await.approval(&agent, action, now());
+        self.audit(
+            "change",
+            json!({ "agent": agent, "action": action, "change": change, "summary": summary,
+                    "request": approval.request, "approved_by": approval.by }),
+        );
+        Ok(())
     }
 
     /// The last `limit` audit entries (JSON lines).

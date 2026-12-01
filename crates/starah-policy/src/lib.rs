@@ -281,6 +281,15 @@ pub struct Request {
     pub decided_by: Option<String>,
 }
 
+/// Who let an agent make a change: a person (through request `request`), the
+/// agent's level, or the person's rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Approval {
+    pub request: Option<u64>,
+    /// The person's account name, "the agent's level", "your rules" or "unknown".
+    pub by: String,
+}
+
 /// The answer to a check or an ask.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "lowercase")]
@@ -651,6 +660,39 @@ impl Broker {
         self.requests.iter().find(|r| r.id == id)
     }
 
+    /// Who let `agent` do `action` just now, for the record of a change it made
+    /// (Agent Activity): the latest request for it a person approved, while that
+    /// approval could still be in use; otherwise the agent's level or the
+    /// person's rules, if they allow it. Files nothing.
+    pub fn approval(&mut self, agent: &str, action: &str, now: u64) -> Approval {
+        let window = REQUEST_TTL + ASK_GRANT_TTL.max(60 * self.config.grant_minutes);
+        let approved = self
+            .requests
+            .iter()
+            .filter(|r| {
+                r.agent == agent
+                    && r.action == action
+                    && r.status == Status::Approved
+                    && r.created + window >= now
+            })
+            .max_by_key(|r| r.id);
+        if let Some(r) = approved {
+            return Approval {
+                request: Some(r.id),
+                by: r.decided_by.clone().unwrap_or_else(|| "a person".into()),
+            };
+        }
+        let by = match self.evaluate(agent, action, None, &Description::default(), now) {
+            Some(d) if d.verdict == Verdict::Allow && d.by_rules => "your rules",
+            Some(d) if d.verdict == Verdict::Allow => "the agent's level",
+            _ => "unknown",
+        };
+        Approval {
+            request: None,
+            by: by.into(),
+        }
+    }
+
     /// Drops spent grants and expires old requests. Returns the newly expired ids.
     pub fn expire(&mut self, now: u64) -> Vec<u64> {
         self.grants
@@ -766,6 +808,35 @@ mod tests {
             },
             Policy::default(),
         )
+    }
+
+    #[test]
+    fn approval_names_the_person_or_the_level() {
+        // Routine allows org.tulsi.extensions on its own.
+        let mut b = broker(Level::Routine);
+        assert_eq!(
+            b.approval("assistant", "org.tulsi.extensions", 1000),
+            Approval {
+                request: None,
+                by: "the agent's level".into()
+            }
+        );
+        // Admin asks first: the person's approval is named, with its request.
+        let Outcome::Pending { id } = b.ask("assistant", "org.tulsi.apply", Description::default(), 1000)
+        else {
+            panic!("expected a pending request")
+        };
+        assert_eq!(b.approval("assistant", "org.tulsi.apply", 1001).by, "unknown");
+        b.decide(id, true, None, "alice", 1002).unwrap();
+        assert_eq!(
+            b.approval("assistant", "org.tulsi.apply", 1003),
+            Approval {
+                request: Some(id),
+                by: "alice".into()
+            }
+        );
+        // An old approval no longer explains a new change.
+        assert_eq!(b.approval("assistant", "org.tulsi.apply", 1000 + 3600).request, None);
     }
 
     #[test]

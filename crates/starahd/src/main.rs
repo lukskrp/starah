@@ -12,6 +12,7 @@ mod polkit;
 mod rules_file;
 mod service;
 mod session;
+mod snapshot;
 mod systemd;
 
 use std::path::PathBuf;
@@ -25,6 +26,7 @@ async fn main() {
     match all.first().map(String::as_str) {
         Some("--prepare-session") => std::process::exit(session::prepare_main(&all[1..])),
         Some("--end-session") => std::process::exit(session::end_main(&all[1..])),
+        Some("--snapshot") => std::process::exit(snapshot::main(&all[1..])),
         _ => {}
     }
     let mut args = std::env::args().skip(1);
