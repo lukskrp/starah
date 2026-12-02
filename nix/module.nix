@@ -36,6 +36,9 @@ let
       }
       // lib.optionalAttrs (cfg.rules.initial != null) { initial_rules = cfg.rules.initial; }
       // lib.optionalAttrs (cfg.homeSnapshots != null) { snapshot_command = cfg.homeSnapshots; }
+      // lib.optionalAttrs (cfg.readOnlyHomePaths != [ ]) {
+        read_only_home_paths = cfg.readOnlyHomePaths;
+      }
     )
   );
 
@@ -152,6 +155,18 @@ in
         that works on a folder under /home is bracketed by a pre and a post
         snapshot (recorded in the audit log), so what the agent changed can be
         seen and put back. null: no snapshots.
+      '';
+    };
+
+    readOnlyHomePaths = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[^/.][^/]*(/[^/]+)*");
+      default = [ ];
+      example = [ "Express" ];
+      description = ''
+        Folders in the person's home (relative paths) that every interactive session
+        sees read-only, besides the shared project folder: tools the person installed
+        for themselves, which an agent may run but never change. Missing folders are
+        skipped.
       '';
     };
 

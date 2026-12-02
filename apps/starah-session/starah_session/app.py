@@ -57,6 +57,22 @@ from .model import (  # noqa: E402
 APP_ID = "org.starah.Session"
 
 
+def list_height(others: int = 400) -> int:
+    """How tall the agents' list may grow before it scrolls: what the screen's work
+    area leaves after the rest of the window (OTHERS px: heading, text, warning,
+    buttons), so Save stays on screen with many agents (a 768-pixel laptop too)."""
+    try:
+        gi.require_version("Odk", "3.0")
+        from gi.repository import Odk as Gdk
+
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor() or display.get_monitor(0)
+        height = monitor.get_workarea().height
+    except (ValueError, AttributeError, TypeError):
+        return 480
+    return max(160, min(480, height - others))
+
+
 def wrap_label(text: str, css: str | None = None) -> Gtk.Label:
     label = Gtk.Label(label=text, xalign=0)
     label.set_line_wrap(True)
@@ -156,7 +172,8 @@ class LevelsWindow(Gtk.ApplicationWindow):
         grid = Gtk.Grid(column_spacing=12, row_spacing=6, margin_end=12)
         # Many agents scroll, so the window (and its Save button) stays on screen.
         scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                      propagate_natural_height=True, max_content_height=480)
+                                      propagate_natural_height=True,
+                                      max_content_height=list_height())
         scroller.add(grid)
         box.pack_start(scroller, True, True, 6)
 

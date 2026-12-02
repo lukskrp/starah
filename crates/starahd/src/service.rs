@@ -51,6 +51,11 @@ pub struct DaemonConfig {
     /// put back. None: no snapshots.
     #[serde(default)]
     pub snapshot_command: Option<Vec<String>>,
+    /// Folders in the person's home (relative) every interactive session sees
+    /// read-only, e.g. `Express`: tools the person installed, which an agent may
+    /// run but not change.
+    #[serde(default)]
+    pub read_only_home_paths: Vec<String>,
 }
 
 fn default_prefix() -> String {
@@ -695,6 +700,13 @@ impl Broker1 {
                 .iter()
                 .map(|(rel, target)| format!("{rel}={target}")),
         );
+        // The helper (root) checks these: starahd itself can't see /home.
+        helper.extend(
+            self.cfg
+                .read_only_home_paths
+                .iter()
+                .map(|rel| format!("ro:{rel}")),
+        );
         let ok = systemd::run_root(conn, &format!("{stem}-prepare.service"), &helper)
             .await
             .map_err(|e| failed(format!("cannot prepare the session: {e}")))?;
@@ -740,6 +752,12 @@ impl Broker1 {
             .snapshot_command
             .clone()
             .filter(|c| !c.is_empty() && !drive && shared.starts_with("/home/"));
+        let read_only: Vec<String> = std::fs::read_to_string(format!("{staging}.ro"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with('/'))
+            .map(str::to_string)
+            .collect();
         let description = format!("Starah: {agent} in {shared}");
         let pre = match &snapshot_command {
             Some(command) => {
@@ -762,6 +780,7 @@ impl Broker1 {
                 shared: &shared,
                 drive,
                 env: &vars,
+                read_only: &read_only,
             },
         )
         .await;
@@ -1093,5 +1112,31 @@ pub async fn run(config: &Path, state_dir: &Path) -> Result<(), String> {
         for id in expired {
             let _ = Broker1::decided(&emitter, id, false, "expired").await;
         }
+    }
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use crate::session::read_only_binds;
+
+    #[test]
+    fn only_real_folders_inside_the_home() {
+        let base = std::env::temp_dir().join(format!("starah-ro-{}", std::process::id()));
+        let home = base.join("alice");
+        let outside = base.join("elsewhere");
+        std::fs::create_dir_all(home.join("Express/bin")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("Escape")).unwrap();
+        std::fs::write(home.join("file"), "x").unwrap();
+        let home = home.canonicalize().unwrap();
+        let rels: Vec<String> = ["Express", "Missing", "Escape", "file", "../elsewhere", "/etc", ""]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            read_only_binds(&home, &rels),
+            vec![home.join("Express").to_string_lossy().into_owned()]
+        );
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

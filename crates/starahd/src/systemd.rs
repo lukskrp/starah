@@ -76,6 +76,18 @@ pub struct Interactive<'a> {
     /// `shared` is on a USB stick or external drive (in /run/media).
     pub drive: bool,
     pub env: &'a [String],
+    /// Folders of the person's home the agent sees read-only, at the same path
+    /// (`read_only_home_paths`, e.g. ~/Express): it may run what's there, not change it.
+    pub read_only: &'a [String],
+}
+
+/// The read-only binds of an interactive session (source = destination; a folder
+/// that vanished since is skipped rather than failing the start).
+fn read_only_binds(paths: &[String]) -> Vec<(String, String, bool, u64)> {
+    paths
+        .iter()
+        .map(|p| (p.clone(), p.clone(), true, 0u64))
+        .collect()
 }
 
 pub async fn start_interactive(conn: &zbus::Connection, l: &Interactive<'_>) -> zbus::Result<()> {
@@ -108,6 +120,9 @@ pub async fn start_interactive(conn: &zbus::Connection, l: &Interactive<'_>) -> 
         ("RemainAfterExit", Value::from(true)),
         ("BindPaths", Value::from(binds)),
     ];
+    if !l.read_only.is_empty() {
+        props.push(("BindReadOnlyPaths", Value::from(read_only_binds(l.read_only))));
+    }
     if l.drive {
         // The person's drives are an empty folder too, but for the one shared folder
         // (root's, so the agent can reach it but write nothing else there).
@@ -275,4 +290,24 @@ async fn uncached<'a>(
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_folders_are_bound_at_the_same_path() {
+        let binds = read_only_binds(&["/home/alice/Express".to_string()]);
+        assert_eq!(
+            binds,
+            vec![(
+                "/home/alice/Express".to_string(),
+                "/home/alice/Express".to_string(),
+                true,
+                0
+            )]
+        );
+        assert!(read_only_binds(&[]).is_empty());
+    }
 }

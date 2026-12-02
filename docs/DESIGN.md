@@ -203,6 +203,12 @@ CLI) as its own user, on the human's terminal, in their project folder.
   - It is separate from whole-home access. The agent gets only that folder, with its own
     home, and `TemporaryFileSystem=/run/media` hides the person's other drives.
   - A drive whose format can't be idmapped is refused, with its format named.
+- **Read-only home folders** (`services.starah.readOnlyHomePaths`, e.g. `Express`):
+  folders of the person's home that every interactive session sees read-only, at
+  their own path (`BindReadOnlyPaths`).
+  - They are for tools the person installed for themselves: the agent can run them but
+    not change them, so an agent can't replace its own binary there.
+  - A folder that doesn't exist, or that is a link out of the home, is skipped.
 - **A human who approves everything.** Requests show what will happen. Rejecting is the
   default, but the decision is the human's.
 

@@ -1,7 +1,7 @@
 //! Interactive agent sessions (`starah run --interactive`): the parts that need root
 //! outside starahd's own sandbox. starahd runs them as short transient units:
 //!
-//!   starahd --prepare-session CALLER_UID AGENT_USER CWD STAGING AGENT_HOME [LINK=TARGET…]
+//!   starahd --prepare-session CALLER_UID AGENT_USER CWD STAGING AGENT_HOME [LINK=TARGET…] [ro:REL…]
 //!   starahd --end-session STAGING
 //!
 //! Preparing checks that CWD is a folder of the caller's, inside their home and not
@@ -262,6 +262,19 @@ fn prepare(args: &[String]) -> Result<(), String> {
         return Err(e);
     }
 
+    // Read-only folders of the person's home (`ro:REL`, read_only_home_paths): checked
+    // here, as root, since starahd itself can't see /home. starahd reads the list.
+    let rels: Vec<String> = links
+        .iter()
+        .filter_map(|l| l.strip_prefix("ro:").map(str::to_string))
+        .collect();
+    let read_only = read_only_binds(&caller.home, &rels);
+    std::fs::write(
+        format!("{}.ro", staging.display()),
+        read_only.join("\n"),
+    )
+    .map_err(|e| e.to_string())?;
+
     if whole_home {
         return Ok(()); // the agent uses the person's own home, logins and all
     }
@@ -278,6 +291,9 @@ fn prepare(args: &[String]) -> Result<(), String> {
     std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
     for link in links {
+        if link.starts_with("ro:") {
+            continue;
+        }
         let Some((rel, target)) = link.split_once('=') else {
             continue;
         };
@@ -313,7 +329,24 @@ pub fn end_main(args: &[String]) -> i32 {
     let _ = Command::new("umount").args(["--lazy", staging]).status();
     let _ = std::fs::remove_dir(staging);
     let _ = std::fs::remove_file(format!("{staging}.error"));
+    let _ = std::fs::remove_file(format!("{staging}.ro"));
     0
+}
+
+/// The read-only folders for a session: each configured folder that exists in the
+/// person's home (a real folder, not a link out of it), at the same path.
+pub fn read_only_binds(home: &Path, rels: &[String]) -> Vec<String> {
+    rels.iter()
+        .filter(|rel| {
+            !rel.is_empty() && !rel.starts_with('/') && !rel.split('/').any(|p| p == "..")
+        })
+        .map(|rel| home.join(rel))
+        .filter(|p| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+                && p.canonicalize().is_ok_and(|c| c.starts_with(home))
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 #[cfg(test)]
