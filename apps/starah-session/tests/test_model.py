@@ -22,6 +22,9 @@ def test_tulsios_packaging_choice(tmp_path):
     assert json.loads(path.read_text()) == {"keep": True, "whenNoPackage": "recipe"}
     path.write_text('{"whenNoPackage": "something"}')
     assert load_packaging(path) == "ask"
+    # TulsiOS's home system (its ADR 0064) is a choice too.
+    save_packaging("home", path)
+    assert load_packaging(path) == "home"
 
 
 def test_open_with_starah_offers_installed_agents_with_a_command():

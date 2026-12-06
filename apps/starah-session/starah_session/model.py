@@ -251,12 +251,14 @@ def show_at_login(prefs: dict) -> bool:
 
 
 # On TulsiOS, what to do when software someone installs has no package: package it
-# with a recipe (no AI model), ask the Assistant (an AI agent), or ask each time.
-# TulsiOS's tulsi-adopt reads this file; Starah only offers the setting there.
+# with a recipe (no AI model), ask the Assistant (an AI agent), install Arch Linux's
+# or the AUR's package just for them in their home system (TulsiOS ADR 0064), or ask
+# each time. TulsiOS's tulsi-adopt reads this file; Starah only offers the setting there.
 PACKAGING_CHOICES = (
     ("ask", _("Ask me each time")),
     ("recipe", _("Package it with a recipe (no AI model)")),
     ("assistant", _("Ask the Assistant (an AI agent)")),
+    ("home", _("Install it just for me, from Arch Linux or the AUR (my home system)")),
 )
 
 

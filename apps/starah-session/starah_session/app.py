@@ -300,7 +300,9 @@ class LevelsWindow(Gtk.ApplicationWindow):
             box.pack_start(wrap_label(
                 _("A recipe packages common downloads (AppImages, .deb and .rpm files, "
                   "programs and source code in archives) from tested templates, without an "
-                  "AI model. The Assistant can package almost anything, but needs one.")
+                  "AI model. The Assistant can package almost anything, but needs one. "
+                  "Arch Linux's or the AUR's package, when there is one, is installed for "
+                  "you alone, in your home folder, and isn't checked by TulsiOS.")
             ), False, False, 0)
 
         self.message = wrap_label("")
