@@ -106,6 +106,63 @@ fn decide(req) {
   ask in the audit log carries the hash of the rules that decided it. Try a decision
   with `starah rules test AGENT ACTION [--change C]…`.
 
+## Learned rules (optional): answers that last
+
+Like the early personal firewalls, Starah can grow rules from the person's answers:
+start from a level, get asked about anything new, and answer "always" when the answer
+won't change. It is **off until the person turns it on** (Agent Privileges' "Remember
+my answers", or `starah learned on`), since not everyone wants it.
+
+- **Answers:** with learning on, the Agent Request window offers **Deny Always** and
+  **Allow Always** next to Reject (still the default) and Allow Once
+  (`starah approve|reject ID --always SCOPE`). "Always" reaches, as the person picks it:
+  - **detail:** this permission on exactly this unit, package or other detail;
+  - **action:** this permission, whatever its detail (the only choice for a change a
+    cooperating agent described, which has no detail);
+  - **class:** every permission of this kind (not offered for *sensitive* ones, which are
+    only remembered one permission at a time).
+- **Deciding:** forbidden first (never learned), then the learned rules, then the Rhai
+  script, then the level table. Among learned rules the most specific wins, and at the
+  same scope a deny wins. An allow also grants the request at once, as Allow Once does.
+- **Data, not code:** `policy.json` keeps each rule with who answered, when, the request
+  it came from, and how often and when it was last used. Levels changing don't touch
+  them. **Agent Privileges › Learned Rules…** (`starah learned`) lists them; each can be
+  forgotten, or all of an agent's, and it is asked again.
+- **Off again:** the rules are kept but not used, and every answer is for that time
+  only. Turning learning on or off asks for the administrator password, drops current
+  grants, and is audited.
+- **Audit:** a decision made by a learned rule carries its id (`"learned"`); learning,
+  forgetting and each "always" answer are logged. Agents can neither list nor change
+  learned rules.
+
+## Planned: agents talking to agents, and agents from other machines
+
+From feedback (2026-12-07): people want agents from a NAS or another computer let into a
+machine visibly and deliberately, not by opening a whole network to them (a VPN such as
+Tailscale), and agents talking to each other locally (A2A), all under one permission
+structure built up interactively. The learned rules above are its first part.
+
+- **A local A2A broker:** starahd hosts an A2A registry (A2A 1.0, Linux Foundation):
+  agent cards from the agents declared in Starah. Calling another agent's skill is the
+  action `org.starah.a2a.send` with detail `TO/skill`, asked or learned like any other.
+  Each agent's endpoint is a socket only Starah reaches, so agents can't talk directly.
+- **Starah Gate:** `starah-gate`, off by default, listens on one port on interfaces the
+  person picks, with mutual TLS and pinned keys: being on the network grants nothing.
+  - Machines **pair** like Bluetooth: a short code and fingerprint, confirmed with the
+    administrator password, audited, unpairable at any time.
+  - A paired machine's agent becomes a Starah principal (`nas.paperless`) with its own
+    level (Observe by default), learned rules and audit, exactly like a local agent. It
+    never gets a shell or a network route.
+  - It reaches only what the machine exposes, each asked the first time: the MCP tools
+    (tulsi-mcp on TulsiOS), A2A tasks to local agents, folders shared by name (read-only
+    or read-write), and commands run as its own sandboxed agent (as `starah run`), with
+    their output sent back.
+  - `starah-peer`, an OCI image, runs next to the agents on a NAS (Docker, Podman,
+    Synology, Unraid, TrueNAS) and presents them to paired gates.
+  - A **Connections** page: paired machines, their agents, what they are doing now,
+    pause, unpair, and "ask about everything again".
+- Then Landlock and network rules per agent (below).
+
 ## Components
 
 ```
@@ -209,6 +266,9 @@ CLI) as its own user, on the human's terminal, in their project folder.
   - They are for tools the person installed for themselves: the agent can run them but
     not change them, so an agent can't replace its own binary there.
   - A folder that doesn't exist, or that is a link out of the home, is skipped.
+- **A learned "Allow Always" is a standing approval.** It is the person's choice, shown
+  and forgettable, but while it stands the agent isn't asked. It can't reach the
+  forbidden class, and can't cover the whole sensitive class.
 - **A human who approves everything.** Requests show what will happen. Rejecting is the
   default, but the decision is the human's.
 

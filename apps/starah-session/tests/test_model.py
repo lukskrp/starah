@@ -261,3 +261,47 @@ def test_a_catalogue_translates_the_window(tmp_path):
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
                          text=True, check=True).stdout.splitlines()
     assert out == ["Jämför nivåer", "Föreslå", "Asks you first"], out
+
+
+def _request(**over):
+    r = {"id": 3, "agent": "codex", "level": 1, "action": "org.freedesktop.systemd1.manage-units",
+         "class": "admin", "kind": "polkit", "detail": "cups.service"}
+    r.update(over)
+    return Request.from_json(json.dumps(r))
+
+
+def test_policy_reads_learning():
+    assert Policy.from_json('{"configured": true, "agents": []}').learning is False
+    assert Policy.from_json('{"configured": true, "learning": true, "agents": []}').learning
+
+
+def test_always_scopes_most_specific_first():
+    keys = [k for k, _ in _request().scope_choices()]
+    assert keys == ["detail", "action", "class"]
+    assert "cups.service" in _request().scope_choices()[0][1]
+    # A described change (tulsi-mcp's ask) has no detail to remember.
+    assert [k for k, _ in _request(kind="ask", detail=None).scope_choices()] == ["action", "class"]
+    # Sensitive permissions are only remembered one at a time.
+    assert [k for k, _ in _request(**{"class": "sensitive"}).scope_choices()] == ["detail", "action"]
+
+
+def test_learned_rules_from_starahd():
+    from starah_session.model import LearnedRule
+
+    text = json.dumps([
+        {"id": 1, "agent": "codex", "verdict": "allow", "created": 10, "by": "alice",
+         "last_used": 0, "uses": 0,
+         "scope": {"kind": "detail", "action": "org.freedesktop.systemd1.manage-units",
+                   "detail": "cups.service"}},
+        {"id": 2, "agent": "assistant", "verdict": "deny", "created": 20, "by": "alice",
+         "last_used": 1_700_000_000, "uses": 3, "scope": {"kind": "class", "class": "admin"}},
+    ])
+    rules = LearnedRule.list_from_json(text)
+    assert [r.agent for r in rules] == ["assistant", "codex"]
+    deny, allow = rules
+    assert not deny.allow and allow.allow
+    assert allow.what() == "org.freedesktop.systemd1.manage-units (cups.service)"
+    assert "admin" in deny.what() or "administration" in deny.what()
+    assert allow.used_text() == "Not used yet"
+    assert deny.used_text().startswith("Used 3 times")
+    assert LearnedRule.list_from_json("") == []

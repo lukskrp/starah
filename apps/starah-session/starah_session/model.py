@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .i18n import _
+from .i18n import _, ngettext
 
 # Must match starah-policy's Level (0–4).
 LEVELS = [
@@ -141,12 +141,15 @@ class Agent:
 class Policy:
     configured: bool
     agents: list[Agent]
+    # Whether "always" answers are remembered as learned rules (optional, off by default).
+    learning: bool = False
 
     @classmethod
     def from_json(cls, text: str) -> "Policy":
         data = json.loads(text)
         return cls(
             configured=bool(data.get("configured")),
+            learning=bool(data.get("learning")),
             agents=[
                 Agent(
                     name=a["name"],
@@ -222,6 +225,81 @@ class Request:
     def timed(self) -> bool:
         """A polkit-kind approval lasts some minutes; an Ask approval is one change."""
         return self.kind == "polkit"
+
+    def scope_choices(self) -> list[tuple[str, str]]:
+        """How wide an "always" answer may reach, most specific first: this exact
+        detail (when the request has one), this permission, or its whole kind (not for
+        sensitive permissions, which are only remembered one at a time)."""
+        choices = []
+        if self.kind == "polkit" and self.detail:
+            # Translators: an "always" answer's reach; {detail} is e.g. a service's name.
+            choices.append(("detail", _("Only for {detail}").format(detail=self.detail)))
+        # Translators: an "always" answer's reach; {agent} is an agent's name.
+        choices.append(("action", _("Whenever {agent} asks for this permission")
+                        .format(agent=self.agent)))
+        if self.klass != "sensitive":
+            # Translators: {kind} is like "administration" or "low-risk".
+            choices.append(("class", _("For every {kind} permission")
+                            .format(kind=CLASS_TEXT.get(self.klass, self.klass))))
+        return choices
+
+
+@dataclass
+class LearnedRule:
+    """One "always" answer the person gave (Starah's learned rules)."""
+    id: int
+    agent: str
+    kind: str          # "detail", "action" or "class"
+    action: str | None
+    detail: str | None
+    klass: str | None
+    allow: bool
+    created: int
+    by: str
+    last_used: int
+    uses: int
+
+    @classmethod
+    def list_from_json(cls, text: str) -> list["LearnedRule"]:
+        rules = []
+        for r in json.loads(text or "[]"):
+            scope = r.get("scope") or {}
+            rules.append(cls(
+                id=int(r["id"]),
+                agent=r["agent"],
+                kind=scope.get("kind", "action"),
+                action=scope.get("action"),
+                detail=scope.get("detail"),
+                klass=scope.get("class"),
+                allow=r.get("verdict") == "allow",
+                created=int(r.get("created", 0)),
+                by=r.get("by", ""),
+                last_used=int(r.get("last_used", 0)),
+                uses=int(r.get("uses", 0)),
+            ))
+        return sorted(rules, key=lambda r: (r.agent, -r.created))
+
+    def what(self) -> str:
+        """What the rule covers, in a line."""
+        if self.kind == "detail":
+            return f"{self.action} ({self.detail})"
+        if self.kind == "class":
+            # Translators: {kind} is like "administration" or "low-risk".
+            return _("every {kind} permission").format(
+                kind=CLASS_TEXT.get(self.klass or "", self.klass or ""))
+        return self.action or ""
+
+    def verdict_text(self) -> str:
+        return _("Allowed always") if self.allow else _("Denied always")
+
+    def used_text(self, now: int | None = None) -> str:
+        if not self.uses:
+            return _("Not used yet")
+        import time
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.last_used))
+        # Translators: {n} times, last on {when} (a date and time).
+        return ngettext("Used once, on {when}", "Used {n} times, last on {when}",
+                        self.uses).format(n=self.uses, when=when)
 
 
 def prefs_path() -> Path:

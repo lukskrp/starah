@@ -5,13 +5,17 @@
 //! "Ask" turns into a pending **request**; when the human approves it, the agent gets
 //! a **grant** for that action, and its next attempt is allowed. The person's own
 //! **rules** (a Rhai script, see `rules`) can refine any verdict except "forbidden".
+//! Optionally, the person's "always" answers become **learned rules** (see `learned`),
+//! checked before the script.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod learned;
 pub mod rules;
 
+pub use learned::{LearnedRule, LearnedVerdict, Scope, ScopeKind};
 pub use rules::{RuleVerdict, Rules, RulesError};
 
 /// How much an agent may do on its own.
@@ -203,6 +207,13 @@ pub struct Policy {
     /// external drives (/run/media/PERSON/…); it then sees only that folder.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub drive_access: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Whether the person's "always" answers are remembered and used (off until they
+    /// turn it on). Off, the learned rules are kept but not used.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub learning: bool,
+    /// The person's "always" answers (see `learned`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub learned: Vec<LearnedRule>,
 }
 
 /// Adds or removes `person` in `map[agent]`, dropping empty entries.
@@ -310,6 +321,11 @@ pub enum Error {
     UnknownAgent(String),
     UnknownRequest(u64),
     NotPending(u64),
+    /// "Always" was asked for while learning is off.
+    LearningOff,
+    /// An "always" answer that can't be remembered at that scope.
+    BadScope(String),
+    UnknownRule(u64),
 }
 
 impl std::fmt::Display for Error {
@@ -318,6 +334,9 @@ impl std::fmt::Display for Error {
             Error::UnknownAgent(a) => write!(f, "no agent named {a:?}"),
             Error::UnknownRequest(id) => write!(f, "no request {id}"),
             Error::NotPending(id) => write!(f, "request {id} was already decided"),
+            Error::LearningOff => write!(f, "remembering answers is off"),
+            Error::BadScope(why) => write!(f, "{why}"),
+            Error::UnknownRule(id) => write!(f, "no learned rule {id}"),
         }
     }
 }
@@ -341,6 +360,9 @@ pub struct Broker {
     /// The last time the rules failed while deciding (taken by the caller, for the
     /// audit log).
     pub rules_failure: Option<String>,
+    /// The learned rule the last check or ask used (taken by the caller, for the audit
+    /// log; the rule's use count changed, so the policy needs saving).
+    pub last_learned: Option<u64>,
     next_id: u64,
 }
 
@@ -367,6 +389,9 @@ pub struct Decision {
     pub class: Class,
     /// Whether the person's rules decided (rather than the level table).
     pub by_rules: bool,
+    /// The learned rule that decided, if one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_learned: Option<u64>,
 }
 
 impl Broker {
@@ -379,6 +404,7 @@ impl Broker {
             rules: None,
             utc_offset: 0,
             rules_failure: None,
+            last_learned: None,
             next_id: 1,
         }
     }
@@ -414,6 +440,7 @@ impl Broker {
             level,
             class,
             by_rules,
+            by_learned: None,
         };
         // Starah itself, accounts, polkit and sudo rules: no rule changes that.
         if class == Class::Forbidden {
@@ -422,6 +449,18 @@ impl Broker {
                 "no agent may do this (Starah keeps it for people)".into(),
                 false,
             ));
+        }
+        // The person's "always" answers, before the script.
+        if self.policy.learning {
+            if let Some(r) = learned::find(&self.policy.learned, agent, action, class, detail) {
+                let (verdict, why) = match r.verdict {
+                    LearnedVerdict::Allow => (Verdict::Allow, "you allowed this always"),
+                    LearnedVerdict::Deny => (Verdict::Deny, "you denied this always"),
+                };
+                let mut d = decision(verdict, why.into(), false);
+                d.by_learned = Some(r.id);
+                return Some(d);
+            }
         }
         let Some(rules) = &self.rules else {
             return Some(decision(table, table_why(table), false));
@@ -470,6 +509,9 @@ impl Broker {
                 why: format!("{agent:?} is not a Starah agent"),
             };
         };
+        if let Some(id) = d.by_learned {
+            self.used_learned(id, now);
+        }
         let (level, class) = (d.level, d.class);
         match d.verdict {
             Verdict::Allow => Outcome::Allow { why: d.why },
@@ -520,6 +562,9 @@ impl Broker {
                 why: format!("{agent:?} is not a Starah agent"),
             };
         };
+        if let Some(id) = d.by_learned {
+            self.used_learned(id, now);
+        }
         let (level, class) = (d.level, d.class);
         match d.verdict {
             Verdict::Allow => Outcome::Allow { why: d.why },
@@ -549,7 +594,33 @@ impl Broker {
         by: &str,
         now: u64,
     ) -> Result<Request, Error> {
+        self.decide_remember(id, approve, minutes, None, by, now)
+            .map(|(req, _)| req)
+    }
+
+    /// The human's answer, and with `remember` ("allow always" or "deny always", while
+    /// learning is on) a learned rule at that scope. Returns the request and the new
+    /// rule's id. Nothing changes if the answer can't be remembered as asked.
+    pub fn decide_remember(
+        &mut self,
+        id: u64,
+        approve: bool,
+        minutes: Option<u64>,
+        remember: Option<ScopeKind>,
+        by: &str,
+        now: u64,
+    ) -> Result<(Request, Option<u64>), Error> {
         self.expire(now);
+        let scope = match remember {
+            None => None,
+            Some(kind) => {
+                let r = self.request(id).ok_or(Error::UnknownRequest(id))?;
+                if r.status != Status::Pending {
+                    return Err(Error::NotPending(id));
+                }
+                Some(self.scope_for(r, kind, approve)?)
+            }
+        };
         let grant_minutes = self.config.grant_minutes;
         let req = self
             .requests
@@ -585,7 +656,113 @@ impl Broker {
             };
             self.grants.push(grant);
         }
-        Ok(req)
+        let rule = scope.map(|scope| {
+            let verdict = if approve {
+                LearnedVerdict::Allow
+            } else {
+                LearnedVerdict::Deny
+            };
+            self.learn(&req.agent, scope, verdict, by, Some(req.id), now)
+        });
+        Ok((req, rule))
+    }
+
+    /// The scope a request's "always" answer covers, or why it can't be remembered.
+    fn scope_for(&self, r: &Request, kind: ScopeKind, approve: bool) -> Result<Scope, Error> {
+        if !self.policy.learning {
+            return Err(Error::LearningOff);
+        }
+        Ok(match kind {
+            ScopeKind::Detail => match (&r.kind, &r.detail) {
+                (RequestKind::Polkit, Some(d)) => Scope::Detail {
+                    action: r.action.clone(),
+                    detail: d.clone(),
+                },
+                _ => {
+                    return Err(Error::BadScope(
+                        "this request has no detail to remember; remember the action instead"
+                            .into(),
+                    ))
+                }
+            },
+            ScopeKind::Action => Scope::Action {
+                action: r.action.clone(),
+            },
+            ScopeKind::Class => {
+                if approve && r.class == Class::Sensitive {
+                    return Err(Error::BadScope(
+                        "sensitive actions can't be allowed as a whole class; allow this action \
+                         or this detail instead"
+                            .into(),
+                    ));
+                }
+                Scope::Class { class: r.class }
+            }
+        })
+    }
+
+    /// Records (or replaces) the rule for `agent` at `scope`; returns its id.
+    fn learn(
+        &mut self,
+        agent: &str,
+        scope: Scope,
+        verdict: LearnedVerdict,
+        by: &str,
+        request: Option<u64>,
+        now: u64,
+    ) -> u64 {
+        self.policy
+            .learned
+            .retain(|r| !(r.agent == agent && r.scope == scope));
+        let id = self.policy.learned.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        self.policy.learned.push(LearnedRule {
+            id,
+            agent: agent.to_string(),
+            scope,
+            verdict,
+            created: now,
+            by: by.to_string(),
+            request,
+            last_used: 0,
+            uses: 0,
+        });
+        id
+    }
+
+    fn used_learned(&mut self, id: u64, now: u64) {
+        if let Some(r) = self.policy.learned.iter_mut().find(|r| r.id == id) {
+            r.uses += 1;
+            r.last_used = now;
+            self.last_learned = Some(id);
+        }
+    }
+
+    /// Turns remembering answers on or off. Off keeps the learned rules but ignores
+    /// them; on again uses them again.
+    pub fn set_learning(&mut self, on: bool) {
+        self.policy.learning = on;
+    }
+
+    pub fn learned(&self) -> &[LearnedRule] {
+        &self.policy.learned
+    }
+
+    /// Forgets one learned rule; the agent is asked again.
+    pub fn forget(&mut self, id: u64) -> Result<LearnedRule, Error> {
+        let i = self
+            .policy
+            .learned
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or(Error::UnknownRule(id))?;
+        Ok(self.policy.learned.remove(i))
+    }
+
+    /// Forgets everything learned about `agent`; returns how many rules went.
+    pub fn forget_agent(&mut self, agent: &str) -> usize {
+        let before = self.policy.learned.len();
+        self.policy.learned.retain(|r| r.agent != agent);
+        before - self.policy.learned.len()
     }
 
     /// The human's level choices (first-login setup or later changes).
@@ -683,6 +860,7 @@ impl Broker {
             };
         }
         let by = match self.evaluate(agent, action, None, &Description::default(), now) {
+            Some(d) if d.verdict == Verdict::Allow && d.by_learned.is_some() => "your answer, always",
             Some(d) if d.verdict == Verdict::Allow && d.by_rules => "your rules",
             Some(d) if d.verdict == Verdict::Allow => "the agent's level",
             _ => "unknown",
@@ -808,6 +986,188 @@ mod tests {
             },
             Policy::default(),
         )
+    }
+
+    /// A Propose broker with learning on, and the request a systemd restart files.
+    fn learning(level: Level) -> Broker {
+        let mut b = broker(level);
+        b.set_learning(true);
+        b
+    }
+
+    fn restart(b: &mut Broker, unit: &str, now: u64) -> Outcome {
+        b.check("assistant", "org.freedesktop.systemd1.manage-units", Some(unit), now)
+    }
+
+    #[test]
+    fn allow_always_for_a_detail_lets_retries_through_and_still_asks_for_others() {
+        let mut b = learning(Level::Propose);
+        let Outcome::Pending { id } = restart(&mut b, "cups.service", 1000) else {
+            panic!("expected a request")
+        };
+        let (_, rule) = b
+            .decide_remember(id, true, None, Some(ScopeKind::Detail), "alice", 1001)
+            .unwrap();
+        let rule = rule.unwrap();
+        // Long after the grant's minutes, the rule still allows that unit.
+        assert!(restart(&mut b, "cups.service", 1_000_000).allowed());
+        assert!(restart(&mut b, "cups.service", 1_000_001).allowed());
+        let r = b.learned().iter().find(|r| r.id == rule).unwrap();
+        assert_eq!((r.uses, r.last_used, r.by.as_str()), (2, 1_000_001, "alice"));
+        // Another unit is still a question.
+        assert!(matches!(restart(&mut b, "sshd.service", 1_000_002), Outcome::Pending { .. }));
+    }
+
+    #[test]
+    fn deny_always_refuses_without_asking() {
+        let mut b = learning(Level::Propose);
+        let Outcome::Pending { id } = restart(&mut b, "cups.service", 1000) else {
+            panic!("expected a request")
+        };
+        b.decide_remember(id, false, None, Some(ScopeKind::Action), "alice", 1001)
+            .unwrap();
+        let out = restart(&mut b, "sshd.service", 5000);
+        assert!(matches!(out, Outcome::Deny { .. }), "{out:?}");
+        assert!(b.pending().is_empty());
+    }
+
+    #[test]
+    fn the_most_specific_rule_wins_and_deny_wins_a_tie() {
+        let mut b = learning(Level::Propose);
+        b.learn("assistant", Scope::Class { class: Class::Admin }, LearnedVerdict::Allow, "alice", None, 1);
+        b.learn(
+            "assistant",
+            Scope::Detail { action: "org.freedesktop.systemd1.manage-units".into(), detail: "sshd.service".into() },
+            LearnedVerdict::Deny,
+            "alice",
+            None,
+            2,
+        );
+        assert!(restart(&mut b, "cups.service", 10).allowed());
+        assert!(matches!(restart(&mut b, "sshd.service", 11), Outcome::Deny { .. }));
+        // At the same scope, deny before allow.
+        b.policy.learned.push(LearnedRule {
+            id: 99,
+            agent: "assistant".into(),
+            scope: Scope::Class { class: Class::Admin },
+            verdict: LearnedVerdict::Deny,
+            created: 3,
+            by: "bob".into(),
+            request: None,
+            last_used: 0,
+            uses: 0,
+        });
+        assert!(matches!(restart(&mut b, "cups.service", 12), Outcome::Deny { .. }));
+    }
+
+    #[test]
+    fn learning_off_ignores_rules_and_refuses_always() {
+        let mut b = learning(Level::Propose);
+        let Outcome::Pending { id } = restart(&mut b, "cups.service", 1000) else {
+            panic!("expected a request")
+        };
+        b.decide_remember(id, true, None, Some(ScopeKind::Detail), "alice", 1001)
+            .unwrap();
+        b.set_learning(false);
+        assert!(matches!(restart(&mut b, "cups.service", 1_000_000), Outcome::Pending { .. }));
+        assert_eq!(b.learned().len(), 1, "kept while off");
+        let Outcome::Pending { id } = restart(&mut b, "sshd.service", 1_000_001) else {
+            panic!("expected a request")
+        };
+        assert_eq!(
+            b.decide_remember(id, true, None, Some(ScopeKind::Action), "alice", 1_000_002),
+            Err(Error::LearningOff)
+        );
+        // Nothing was decided: the request still waits.
+        assert_eq!(b.request(id).unwrap().status, Status::Pending);
+        b.set_learning(true);
+        assert!(restart(&mut b, "cups.service", 1_000_003).allowed());
+    }
+
+    #[test]
+    fn sensitive_is_not_allowed_class_wide_and_forbidden_never_learned() {
+        let mut b = learning(Level::Propose);
+        let Outcome::Pending { id } = b.check(
+            "assistant",
+            "org.freedesktop.systemd1.manage-unit-files",
+            None,
+            1000,
+        ) else {
+            panic!("expected a request")
+        };
+        assert!(matches!(
+            b.decide_remember(id, true, None, Some(ScopeKind::Class), "alice", 1001),
+            Err(Error::BadScope(_))
+        ));
+        // Per action is fine.
+        b.decide_remember(id, true, None, Some(ScopeKind::Action), "alice", 1002)
+            .unwrap();
+        // A learned allow can't reach the forbidden class.
+        b.learn("assistant", Scope::Class { class: Class::Forbidden }, LearnedVerdict::Allow, "alice", None, 3);
+        let out = b.check("assistant", "org.freedesktop.policykit.exec", None, 2000);
+        assert!(matches!(out, Outcome::Deny { .. }), "{out:?}");
+    }
+
+    #[test]
+    fn ask_requests_remember_the_action_not_a_detail() {
+        let mut b = learning(Level::Propose);
+        let Outcome::Pending { id } = b.ask(
+            "assistant",
+            "org.tulsi.apply",
+            Description { title: "Install hello".into(), ..Description::default() },
+            1000,
+        ) else {
+            panic!("expected a request")
+        };
+        assert!(matches!(
+            b.decide_remember(id, true, None, Some(ScopeKind::Detail), "alice", 1001),
+            Err(Error::BadScope(_))
+        ));
+        b.decide_remember(id, true, None, Some(ScopeKind::Action), "alice", 1002)
+            .unwrap();
+        let out = b.ask("assistant", "org.tulsi.apply", Description::default(), 5000);
+        assert!(out.allowed(), "{out:?}");
+        assert_eq!(b.approval("assistant", "org.tulsi.apply", 900_000).by, "your answer, always");
+    }
+
+    #[test]
+    fn forget_asks_again_and_levels_keep_learned_rules() {
+        let mut b = learning(Level::Propose);
+        let Outcome::Pending { id } = restart(&mut b, "cups.service", 1000) else {
+            panic!("expected a request")
+        };
+        let (_, rule) = b
+            .decide_remember(id, true, None, Some(ScopeKind::Detail), "alice", 1001)
+            .unwrap();
+        // Changing levels drops grants, not what the person chose always.
+        let mut levels = BTreeMap::new();
+        levels.insert("assistant".to_string(), Level::Propose);
+        b.set_levels(levels, "alice", 1002).unwrap();
+        assert!(restart(&mut b, "cups.service", 1003).allowed());
+        b.forget(rule.unwrap()).unwrap();
+        assert!(matches!(restart(&mut b, "cups.service", 1_000_000), Outcome::Pending { .. }));
+        assert_eq!(b.forget(42), Err(Error::UnknownRule(42)));
+        // Answering always again replaces, never duplicates.
+        let Outcome::Pending { id } = restart(&mut b, "cups.service", 1_000_001) else {
+            panic!("expected a request")
+        };
+        b.decide_remember(id, true, None, Some(ScopeKind::Detail), "alice", 1_000_002)
+            .unwrap();
+        assert_eq!(b.learned().len(), 1);
+        assert_eq!(b.forget_agent("assistant"), 1);
+        assert!(b.learned().is_empty());
+    }
+
+    #[test]
+    fn learned_rules_survive_a_policy_round_trip() {
+        let mut b = learning(Level::Propose);
+        b.learn("assistant", Scope::Action { action: "org.tulsi.apply".into() }, LearnedVerdict::Allow, "alice", Some(7), 5);
+        let json = serde_json::to_string(&b.policy).unwrap();
+        let back: Policy = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, b.policy);
+        // A policy written before learning existed reads as off, with no rules.
+        let old: Policy = serde_json::from_str(r#"{"configured":true,"levels":{}}"#).unwrap();
+        assert!(!old.learning && old.learned.is_empty());
     }
 
     #[test]

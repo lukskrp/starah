@@ -328,5 +328,67 @@
           for needle in ['"event":"set-rules"', '"event":"undo-rules"', '"event":"rules-error"',
                          '"event":"rules-loaded"', f'"rules":"{deny_hash}"']:
               assert needle in audit, needle
+
+      def learned():
+          return machine.succeed(alice("starah learned"))
+
+      with subtest("learned rules: off until the person turns them on, and only people can"):
+          machine.succeed(alice("starah set tester 1 helper 1"))
+          assert "learning: off" in learned(), learned()
+          machine.fail(agent("tester", "starah learned on"))
+          machine.fail(agent("tester", "starah learned"))
+          # "Always" is refused while learning is off: nothing is decided.
+          machine.fail(agent("tester", "systemctl start demo.service"))
+          reqs = requests()
+          assert reqs, reqs
+          machine.fail(alice(f"starah approve {reqs[0][0]} --always detail"))
+          assert len(requests()) == len(reqs), requests()
+          for r in reqs:
+              machine.succeed(alice(f"starah reject {r[0]}"))
+          machine.succeed(alice("starah learned on"))
+          assert "learning: on" in learned(), learned()
+
+      with subtest("learned rules: allow always for a unit, then no more questions for it"):
+          machine.fail(agent("tester", "systemctl start demo.service"))
+          for r in requests():
+              machine.succeed(alice(f"starah approve {r[0]} --always detail"))
+          listing = learned()
+          assert "tester" in listing and "allow" in listing and "demo.service" in listing, listing
+          machine.succeed(agent("tester", "systemctl start demo.service"))
+          machine.succeed("systemctl is-active demo.service")
+          machine.succeed(agent("tester", "systemctl stop demo.service"))
+          assert requests() == [], requests()
+          # The rule decided (not only the grant): the audit names it.
+          audit = machine.succeed(alice("starah audit 50"))
+          assert '"event":"check"' in audit and '"learned":1' in audit, audit
+          # Another unit still asks.
+          machine.fail(agent("tester", "systemctl start demo2.service"))
+          reqs = requests()
+          assert reqs and all("(demo2.service)" in r[3] for r in reqs), reqs
+
+      with subtest("learned rules: deny always refuses without asking"):
+          for r in requests():
+              machine.succeed(alice(f"starah reject {r[0]} --always detail"))
+          machine.fail(agent("tester", "systemctl start demo2.service"))
+          assert requests() == [], requests()
+          assert "deny" in learned(), learned()
+
+      with subtest("learned rules: forgotten, the agent is asked again; off, they are kept but unused"):
+          machine.succeed(alice("starah learned forget-agent tester"))
+          assert "demo" not in learned(), learned()
+          machine.fail(agent("tester", "systemctl start demo2.service"))
+          reqs = requests()
+          assert reqs, "asked again after forgetting"
+          for r in reqs:
+              machine.succeed(alice(f"starah reject {r[0]}"))
+          machine.succeed(alice("starah learned off"))
+          assert "learning: off" in learned(), learned()
+          # It survives a restart of starahd.
+          machine.succeed("systemctl restart starahd.service")
+          machine.wait_for_unit("starahd.service")
+          assert "learning: off" in learned(), learned()
+          audit = machine.succeed(alice("starah audit 200"))
+          for needle in ['"event":"set-learning"', '"event":"forget-agent"', '"remember":"detail"']:
+              assert needle in audit, needle
   '';
 }

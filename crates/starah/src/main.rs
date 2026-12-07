@@ -5,6 +5,10 @@
 //!   starah requests                    pending requests from agents
 //!   starah approve ID [MINUTES]        approve a request
 //!   starah reject ID
+//!   starah approve|reject ID --always detail|action|class
+//!                                      answer and remember it (learning must be on)
+//!   starah learned [list]|on|off|forget ID|forget-agent AGENT
+//!                                      the remembered "always" answers (optional)
 //!   starah run --agent NAME -- CMD…    run CMD as the agent, sandboxed, with this stdio
 //!   starah run --interactive --agent NAME -- CMD…
 //!                                      run CMD as the agent on this terminal, in this
@@ -31,6 +35,8 @@ use zbus::zvariant::Fd;
 fn usage() -> ExitCode {
     eprintln!(
         "usage: starah status | set AGENT LEVEL… | requests | approve ID [MINUTES] | reject ID\n\
+         \x20      | approve|reject ID --always detail|action|class\n\
+         \x20      | learned [list] | learned on|off | learned forget ID | learned forget-agent AGENT\n\
          \x20      | run [--interactive] --agent NAME -- CMD… | home AGENT on|off\n\
          \x20      | drives AGENT on|off\n\
          \x20      | ask ACTION TITLE [CHANGE…] | audit [N]\n\
@@ -126,6 +132,70 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
                     what
                 );
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        (answer @ ("approve" | "reject"), [id, flag, scope]) if flag == "--always" => {
+            let id: u64 = id.parse().map_err(|_| "ID must be a number")?;
+            let approve = answer == "approve";
+            let rule = broker
+                .decide_remember(id, approve, 0, scope)
+                .await
+                .map_err(err)?;
+            eprintln!(
+                "starah: {} always ({scope}), learned rule {rule}",
+                if approve { "allowed" } else { "denied" }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        ("learned", list) if list.is_empty() || (list.len() == 1 && list[0] == "list") => {
+            let rules: Vec<Value> =
+                serde_json::from_str(&broker.learned_rules().await.map_err(err)?)
+                    .map_err(|e| e.to_string())?;
+            let policy: Value = serde_json::from_str(&broker.get_policy().await.map_err(err)?)
+                .map_err(|e| e.to_string())?;
+            let on = policy["learning"].as_bool().unwrap_or(false);
+            println!("learning: {}", if on { "on" } else { "off" });
+            for r in &rules {
+                let s = &r["scope"];
+                let what = match s["kind"].as_str() {
+                    Some("detail") => format!(
+                        "{} {}",
+                        s["action"].as_str().unwrap_or("?"),
+                        s["detail"].as_str().unwrap_or("?")
+                    ),
+                    Some("action") => s["action"].as_str().unwrap_or("?").to_string(),
+                    _ => format!("every {} action", s["class"].as_str().unwrap_or("?")),
+                };
+                println!(
+                    "{:>4}  {:<12} {:<5}  {what}  (used {} times)",
+                    r["id"],
+                    r["agent"].as_str().unwrap_or("?"),
+                    r["verdict"].as_str().unwrap_or("?"),
+                    r["uses"]
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ("learned", [setting]) if setting == "on" || setting == "off" => {
+            broker.set_learning(setting == "on").await.map_err(err)?;
+            eprintln!(
+                "starah: \"always\" answers are {}",
+                if setting == "on" {
+                    "now remembered"
+                } else {
+                    "no longer used (the learned rules are kept)"
+                }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        ("learned", [cmd, id]) if cmd == "forget" => {
+            let id: u64 = id.parse().map_err(|_| "ID must be a number")?;
+            broker.forget_rule(id).await.map_err(err)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        ("learned", [cmd, agent]) if cmd == "forget-agent" => {
+            let n = broker.forget_agent(agent).await.map_err(err)?;
+            eprintln!("starah: forgot {n} rule(s) for {agent}");
             Ok(ExitCode::SUCCESS)
         }
         ("approve", [id]) | ("approve", [id, _]) => {

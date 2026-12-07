@@ -15,6 +15,12 @@ pub trait Broker1 {
     fn status(&self, id: u64) -> zbus::Result<String>;
     fn requests(&self) -> zbus::Result<String>;
     fn decide(&self, id: u64, approve: bool, minutes: u32) -> zbus::Result<()>;
+    fn decide_remember(&self, id: u64, approve: bool, minutes: u32, scope: &str)
+        -> zbus::Result<u64>;
+    fn learned_rules(&self) -> zbus::Result<String>;
+    fn forget_rule(&self, id: u64) -> zbus::Result<()>;
+    fn forget_agent(&self, agent: &str) -> zbus::Result<u32>;
+    fn set_learning(&self, on: bool) -> zbus::Result<()>;
     fn run(
         &self,
         agent: &str,

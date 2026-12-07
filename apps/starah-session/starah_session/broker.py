@@ -77,6 +77,30 @@ class Broker:
         self._call_async("Decide", GLib.Variant("(tbu)", (rid, approve, minutes)),
                          lambda _r, err: done(err))
 
+    def decide_remember(self, rid: int, approve: bool, scope: str,
+                        done: Callable[[str | None], None]) -> None:
+        """Answers and remembers it as a learned rule at `scope` ("detail", "action" or
+        "class"), while learning is on."""
+        self._call_async("DecideRemember", GLib.Variant("(tbus)", (rid, approve, 0, scope)),
+                         lambda _r, err: done(err))
+
+    def learned_rules(self) -> str:
+        """The learned rules (JSON list)."""
+        return self._call_sync("LearnedRules", None).unpack()[0]
+
+    def forget_rule(self, rule_id: int, done: Callable[[str | None], None]) -> None:
+        self._call_async("ForgetRule", GLib.Variant("(t)", (rule_id,)),
+                         lambda _r, err: done(err))
+
+    def forget_agent(self, agent: str, done: Callable[[str | None], None]) -> None:
+        self._call_async("ForgetAgent", GLib.Variant("(s)", (agent,)),
+                         lambda _r, err: done(err))
+
+    def set_learning(self, on: bool, done: Callable[[str | None], None]) -> None:
+        """Asks for the administrator password, like a level."""
+        self._call_async("SetLearning", GLib.Variant("(b)", (on,)),
+                         lambda _r, err: done(err))
+
     def on_request_added(self, handler: Callable[[int, str], None]) -> int:
         def cb(_bus, _sender, _path, _iface, _signal, params):
             rid, request = params.unpack()

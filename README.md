@@ -38,6 +38,9 @@ starah status                                     # agents and levels
 starah requests; starah approve 3                 # answer requests from a terminal
 starah audit 50                                   # what agents asked and what was decided
 starah rules edit                                 # your own rules (a Rhai script), checked before use
+starah learned on                                 # optional: remember "always" answers
+starah approve 3 --always detail                  # allow this unit always (or: action, class)
+starah learned; starah learned forget 1           # what was learned; forget a rule
 ```
 
 In a graphical session, `starah-session` handles all of this. It shows the setup at first

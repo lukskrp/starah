@@ -36,6 +36,7 @@ from .model import (  # noqa: E402
     PACKAGING_CHOICES,
     VERDICT_MARK,
     VERDICT_TEXT,
+    LearnedRule,
     Policy,
     Request,
     breakdown_markup,
@@ -223,6 +224,26 @@ class LevelsWindow(Gtk.ApplicationWindow):
         box.pack_start(links, False, False, 0)
         if self.rules_label is not None:
             box.pack_start(self.rules_label, False, False, 0)
+        # Optional: "always" answers become rules, like a personal firewall's.
+        if not setup:
+            learn_row = Gtk.Box(spacing=8)
+            self.learning = Gtk.CheckButton(label=_("Remember my answers (learn rules)"))
+            self.learning.set_active(policy.learning)
+            self.learning.connect("toggled", self._on_learning_toggled)
+            learn_row.pack_start(self.learning, False, False, 0)
+            self.learned_button = Gtk.Button(label=_("Learned Rules…"))
+            self.learned_button.connect("clicked", lambda _b: LearnedWindow(self.app, self))
+            self.learned_button.set_no_show_all(not policy.learning)
+            learn_row.pack_start(self.learned_button, False, False, 0)
+            box.pack_start(learn_row, False, False, 0)
+            learn_note = wrap_label(
+                _("On: when an agent asks, you can also answer “Allow Always” or “Deny "
+                  "Always”, for just that, for that permission, or for its whole kind. "
+                  "Starah remembers it and stops asking, and you can see and forget each "
+                  "rule. Off: every answer is for this time only (rules you had are kept, "
+                  "but not used)."))
+            learn_note.get_style_context().add_class("dim-label")
+            box.pack_start(learn_note, False, False, 0)
         self.combos: dict[str, LevelSlider] = {}
         self.initial: dict[str, int] = {}
         row = 0
@@ -381,6 +402,25 @@ class LevelsWindow(Gtk.ApplicationWindow):
 
         self.app.broker.set_drive_access(agent, allow, done)
 
+    def _on_learning_toggled(self, check: Gtk.CheckButton) -> None:
+        on = check.get_active()
+        self.message.set_text(_("Saving… (you may be asked for your password)"))
+
+        def done(err: str | None) -> None:
+            if err:
+                self.message.set_text(_("Not changed: {error}").format(error=err))
+                check.handler_block_by_func(self._on_learning_toggled)
+                check.set_active(not on)
+                check.handler_unblock_by_func(self._on_learning_toggled)
+                return
+            self.message.set_text(
+                _("Starah now remembers “always” answers.") if on
+                else _("Every answer is now for this time only."))
+            self.learned_button.set_no_show_all(not on)
+            self.learned_button.set_visible(on)
+
+        self.app.broker.set_learning(on, done)
+
     def _on_show_login(self, check: Gtk.CheckButton) -> None:
         prefs = load_prefs()
         prefs["show_at_login"] = check.get_active()
@@ -445,19 +485,54 @@ class RequestWindow(Gtk.ApplicationWindow):
             row.pack_start(Gtk.Label(label=_("minutes")), False, False, 0)
             box.pack_start(row, False, False, 0)
 
+        # With learning on (Agent Privileges), an answer can be for always.
+        self.scope = None
+        if app.learning():
+            row = Gtk.Box(spacing=6)
+            # Translators: before a menu like "Only for cups.service".
+            row.pack_start(Gtk.Label(label=_("“Always” means:")), False, False, 0)
+            self.scope = Gtk.ComboBoxText()
+            for key, label in req.scope_choices():
+                self.scope.append(key, label)
+            self.scope.set_active(0)
+            row.pack_start(self.scope, False, False, 0)
+            box.pack_start(row, False, False, 0)
+
         self.message = wrap_label("")
         box.pack_start(self.message, False, False, 0)
         buttons = Gtk.ButtonBox(layout_style=Gtk.ButtonBoxStyle.END, spacing=8)
         box.pack_end(buttons, False, False, 0)
         reject = Gtk.Button.new_with_mnemonic(_("_Reject"))
         reject.connect("clicked", lambda _b: self._decide(False))
-        approve = Gtk.Button.new_with_mnemonic(_("_Approve"))
+        buttons.add(reject)
+        if self.scope is not None:
+            deny_always = Gtk.Button.new_with_mnemonic(_("_Deny Always"))
+            deny_always.connect("clicked", lambda _b: self._decide_always(False))
+            buttons.add(deny_always)
+        approve = Gtk.Button.new_with_mnemonic(
+            _("Allow _Once") if self.scope is not None else _("_Approve"))
         approve.get_style_context().add_class("suggested-action")
         approve.connect("clicked", lambda _b: self._decide(True))
-        buttons.add(reject)
         buttons.add(approve)
+        if self.scope is not None:
+            allow_always = Gtk.Button.new_with_mnemonic(_("Allow A_lways"))
+            allow_always.connect("clicked", lambda _b: self._decide_always(True))
+            buttons.add(allow_always)
         self.show_all()
         reject.grab_focus()
+
+    def _decide_always(self, approve: bool) -> None:
+        scope = self.scope.get_active_id() or "action"
+
+        def done(err: str | None) -> None:
+            if err:
+                self.message.set_text(_("Could not answer: {error}").format(error=err))
+            else:
+                print(f"starah-session: request {self.req.id} "
+                      f"{'allowed' if approve else 'denied'} always ({scope})", flush=True)
+                self.destroy()
+
+        self.app.broker.decide_remember(self.req.id, approve, scope, done)
 
     def _decide(self, approve: bool) -> None:
         minutes = int(self.minutes.get_value()) if self.req.timed else 0
@@ -471,6 +546,83 @@ class RequestWindow(Gtk.ApplicationWindow):
                 self.destroy()
 
         self.app.broker.decide(self.req.id, approve, minutes, done)
+
+
+class LearnedWindow(Gtk.Window):
+    """The "always" answers Starah remembers, per agent, each with Forget."""
+
+    def __init__(self, app: "StarahApp", parent: Gtk.Window | None):
+        super().__init__(title=_("Learned Rules"))
+        self.app = app
+        if parent is not None:
+            self.set_transient_for(parent)
+        self.set_default_size(640, 420)
+        self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        self.set_border_width(18)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.add(outer)
+        outer.pack_start(wrap_label(
+            _("What you answered “always”. Starah decides these without asking; forget one, "
+              "and the agent is asked again next time.")), False, False, 0)
+        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroller.add(self.list)
+        outer.pack_start(scroller, True, True, 0)
+        self.message = wrap_label("")
+        outer.pack_start(self.message, False, False, 0)
+        buttons = Gtk.ButtonBox(layout_style=Gtk.ButtonBoxStyle.END)
+        close = Gtk.Button.new_with_mnemonic(_("_Close"))
+        close.connect("clicked", lambda _b: self.destroy())
+        buttons.add(close)
+        outer.pack_end(buttons, False, False, 0)
+        self._fill()
+        self.show_all()
+
+    def _fill(self) -> None:
+        for child in self.list.get_children():
+            self.list.remove(child)
+        try:
+            rules = LearnedRule.list_from_json(self.app.broker.learned_rules())
+        except (BrokerError, ValueError) as e:
+            self.message.set_text(_("Could not read the rules: {error}").format(error=e))
+            rules = []
+        if not rules:
+            self.list.pack_start(wrap_label(_("Nothing learned yet.")), False, False, 0)
+        agent = None
+        for rule in rules:
+            if rule.agent != agent:
+                agent = rule.agent
+                head = Gtk.Box(spacing=8, margin_top=6)
+                name = Gtk.Label(xalign=0)
+                name.set_markup(f"<b>{GLib.markup_escape_text(agent)}</b>")
+                head.pack_start(name, True, True, 0)
+                forget_all = Gtk.Button(label=_("Forget All"))
+                forget_all.connect("clicked", self._forget_agent, agent)
+                head.pack_end(forget_all, False, False, 0)
+                self.list.pack_start(head, False, False, 0)
+            row = Gtk.Box(spacing=8, margin_start=12)
+            text = wrap_label("")
+            text.set_markup("{}  <tt>{}</tt>\n<small>{}</small>".format(
+                GLib.markup_escape_text(rule.verdict_text()),
+                GLib.markup_escape_text(rule.what()),
+                GLib.markup_escape_text(rule.used_text())))
+            row.pack_start(text, True, True, 0)
+            forget = Gtk.Button(label=_("Forget"))
+            forget.connect("clicked", self._forget, rule.id)
+            row.pack_end(forget, False, False, 0)
+            self.list.pack_start(row, False, False, 0)
+        self.list.show_all()
+
+    def _done(self, err: str | None) -> None:
+        if err:
+            self.message.set_text(_("Not changed: {error}").format(error=err))
+        self._fill()
+
+    def _forget(self, _button, rule_id: int) -> None:
+        self.app.broker.forget_rule(rule_id, self._done)
+
+    def _forget_agent(self, _button, agent: str) -> None:
+        self.app.broker.forget_agent(agent, self._done)
 
 
 class LaunchWindow(Gtk.ApplicationWindow):
@@ -735,6 +887,13 @@ class StarahApp(Gtk.Application):
         window.connect("destroy", lambda _w: setattr(self, "levels_window", None))
         window.present()
 
+    def learning(self) -> bool:
+        """Whether "always" answers are remembered (Agent Privileges' switch)."""
+        try:
+            return Policy.from_json(self.broker.get_policy()).learning
+        except (BrokerError, ValueError):
+            return False
+
     def show_request(self, text: str) -> None:
         req = Request.from_json(text)
         if req.id in self.request_windows:
@@ -766,10 +925,27 @@ def compare_main() -> int:
     return app.run([sys.argv[0]])
 
 
+def learned_main() -> int:
+    """`starah-session --learned`: the learned rules on their own."""
+    app = Gtk.Application(application_id=APP_ID + ".Learned",
+                          flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def activate(a: Gtk.Application) -> None:
+        a.broker = Broker()
+        window = LearnedWindow(a, None)
+        a.add_window(window)
+        window.present()
+
+    app.connect("activate", activate)
+    return app.run([sys.argv[0]])
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--compare" in argv:
         return compare_main()
+    if "--learned" in argv:
+        return learned_main()
     if "--launch" in argv:
         # Open With Starah: FOLDER (optional) as a full path, handed to the running
         # instance when there is one.

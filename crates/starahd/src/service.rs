@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::json;
-use starah_policy::{Broker, Config, Description, Level, Outcome, Policy, Status};
+use starah_policy::{Broker, Config, Description, Level, Outcome, Policy, ScopeKind, Status};
 use tokio::sync::Mutex;
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
@@ -272,6 +272,8 @@ impl Broker1 {
             "configured": b.policy.configured,
             "configured_by": b.policy.configured_by,
             "configured_at": b.policy.configured_at,
+            // Whether "always" answers are remembered (learned rules, optional).
+            "learning": b.policy.learning,
             "agents": agents,
             "levels": levels,
         })
@@ -294,6 +296,16 @@ impl Broker1 {
     /// The hash of the rules in use, for audit entries ("" without rules).
     fn rules_hash(b: &Broker) -> String {
         b.rules.as_ref().map(|r| r.hash.clone()).unwrap_or_default()
+    }
+
+    /// The learned rule the last decision used, if any: its use count changed, so the
+    /// policy is saved. Returned for the audit entry.
+    fn take_learned(&self, b: &mut Broker) -> Option<u64> {
+        let id = b.last_learned.take()?;
+        if let Err(e) = self.save_policy(&b.policy) {
+            self.audit("save-error", json!({ "error": e.to_string() }));
+        }
+        Some(id)
     }
 
     /// A failure of the rules while deciding, for the audit log.
@@ -385,10 +397,11 @@ impl Broker1 {
         self.refresh_rules(&mut b).await;
         let outcome = b.check(&agent, action, detail, now());
         self.audit_rules_failure(&mut b, &agent, action);
+        let learned = self.take_learned(&mut b);
         self.audit(
             "check",
             json!({ "agent": agent, "action": action, "detail": detail, "result": outcome,
-                    "rules": Broker1::rules_hash(&b) }),
+                    "rules": Broker1::rules_hash(&b), "learned": learned }),
         );
         Broker1::announce(&emitter, &outcome, &b).await;
         let message = match &outcome {
@@ -419,11 +432,12 @@ impl Broker1 {
         self.refresh_rules(&mut b).await;
         let outcome = b.ask(&agent, action, description.clone(), now());
         self.audit_rules_failure(&mut b, &agent, action);
+        let learned = self.take_learned(&mut b);
         self.audit(
             "ask",
             json!({ "agent": agent, "action": action, "title": description.title,
                     "changes": description.changes, "result": outcome,
-                    "rules": Broker1::rules_hash(&b) }),
+                    "rules": Broker1::rules_hash(&b), "learned": learned }),
         );
         Broker1::announce(&emitter, &outcome, &b).await;
         Ok(match outcome {
@@ -500,6 +514,117 @@ impl Broker1 {
         );
         let status = if approve { "approved" } else { "rejected" };
         let _ = Broker1::decided(&emitter, id, approve, status).await;
+        Ok(())
+    }
+
+    /// Like `Decide`, and with `scope` ("detail", "action" or "class"; "" for once)
+    /// the answer is remembered as a learned rule: "allow always" or "deny always".
+    /// Only while learning is on. Returns the new rule's id (0: none).
+    async fn decide_remember(
+        &self,
+        id: u64,
+        approve: bool,
+        minutes: u32,
+        scope: &str,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> fdo::Result<u64> {
+        let caller = self.require_human(conn, &hdr, ACTION_DECIDE).await?;
+        let remember = match scope {
+            "" => None,
+            s => Some(s.parse::<ScopeKind>().map_err(failed)?),
+        };
+        let mut b = self.broker.lock().await;
+        let minutes = (minutes > 0).then_some(minutes as u64);
+        let (req, rule) = b
+            .decide_remember(id, approve, minutes, remember, &caller.name(), now())
+            .map_err(|e| failed(e.to_string()))?;
+        if rule.is_some() {
+            self.save_policy(&b.policy)
+                .map_err(|e| failed(format!("cannot save the policy: {e}")))?;
+        }
+        self.audit(
+            "decide",
+            json!({ "id": id, "agent": req.agent, "action": req.action,
+                    "approved": approve, "by": caller.name(),
+                    "remember": scope, "learned": rule }),
+        );
+        let status = if approve { "approved" } else { "rejected" };
+        let _ = Broker1::decided(&emitter, id, approve, status).await;
+        Ok(rule.unwrap_or(0))
+    }
+
+    /// The learned rules (JSON list), for the Rules page. Not for agents.
+    async fn learned_rules(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<String> {
+        self.not_agent(conn, &hdr).await?;
+        let b = self.broker.lock().await;
+        Ok(serde_json::to_string(b.learned()).unwrap_or_else(|_| "[]".into()))
+    }
+
+    /// Forgets one learned rule; the agent is asked about it again.
+    async fn forget_rule(
+        &self,
+        id: u64,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<()> {
+        let caller = self.require_human(conn, &hdr, ACTION_DECIDE).await?;
+        let mut b = self.broker.lock().await;
+        let rule = b.forget(id).map_err(|e| failed(e.to_string()))?;
+        self.save_policy(&b.policy)
+            .map_err(|e| failed(format!("cannot save the policy: {e}")))?;
+        self.audit(
+            "forget-rule",
+            json!({ "id": id, "agent": rule.agent, "scope": rule.scope,
+                    "verdict": rule.verdict, "by": caller.name() }),
+        );
+        Ok(())
+    }
+
+    /// Forgets everything learned about `agent`. Returns how many rules went.
+    async fn forget_agent(
+        &self,
+        agent: &str,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<u32> {
+        let caller = self.require_human(conn, &hdr, ACTION_DECIDE).await?;
+        let mut b = self.broker.lock().await;
+        let n = b.forget_agent(agent);
+        self.save_policy(&b.policy)
+            .map_err(|e| failed(format!("cannot save the policy: {e}")))?;
+        self.audit(
+            "forget-agent",
+            json!({ "agent": agent, "rules": n, "by": caller.name() }),
+        );
+        Ok(n as u32)
+    }
+
+    /// Turns remembering "always" answers on or off. It changes what agents may do
+    /// later, so it asks for the administrator password like a level. Off keeps the
+    /// learned rules but doesn't use them.
+    async fn set_learning(
+        &self,
+        on: bool,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> fdo::Result<()> {
+        let caller = self.require_human(conn, &hdr, ACTION_CONFIGURE).await?;
+        let mut b = self.broker.lock().await;
+        b.set_learning(on);
+        // An older approval should not outlive a change of how answers work.
+        b.grants.clear();
+        self.save_policy(&b.policy)
+            .map_err(|e| failed(format!("cannot save the policy: {e}")))?;
+        self.audit(
+            "set-learning",
+            json!({ "on": on, "by": caller.name(), "rules": b.learned().len() }),
+        );
         Ok(())
     }
 
