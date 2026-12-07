@@ -161,6 +161,18 @@ structure built up interactively. The learned rules above are its first part.
     Synology, Unraid, TrueNAS) and presents them to paired gates.
   - A **Connections** page: paired machines, their agents, what they are doing now,
     pause, unpair, and "ask about everything again".
+- **Local and point-to-point, never an online service.** A2A is a protocol (agent cards,
+  tasks and messages over HTTP(S) and JSON-RPC, directly between agents), not a hosted
+  message system, and Starah uses no relay of anyone's: its A2A traffic never leaves the
+  person's own machines.
+  - On one machine, Starah is the hub: agents reach each other only through starahd,
+    over local sockets, with no network at all.
+  - Between machines, it goes Gate to Gate, directly between paired machines (a LAN, or
+    a VPN used only as the road). There is no cloud, account or third party.
+  - The whole path is agent → Starah → Gate ⇄ Gate → Starah → agent, and each machine's
+    Starah decides for its own side.
+  - An agent's own model API (online or local) is separate: that is the agent's traffic,
+    not Starah's.
 - Then Landlock and network rules per agent (below).
 
 ## Components
